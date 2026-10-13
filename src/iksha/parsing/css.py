@@ -21,12 +21,13 @@ except ImportError:  # pragma: no cover
 class CssParser:
     """Extract CSS references and selector observations from a document."""
 
+
     def parse(
         self,
         file: File,
         document: SourceDocument,
     ) -> ParseResult:
-        """Parse one CSS source document."""
+        """Parse CSS rules, including selectors nested in at-rules."""
 
         failed = failed_source_result(file, document)
 
@@ -51,8 +52,28 @@ class CssParser:
             skip_whitespace=True,
         )
 
+        self._extract_rules(
+            file=file,
+            document=document,
+            rules=rules,
+            result=result,
+        )
+
+        return result
+
+    def _extract_rules(
+        self,
+        file: File,
+        document: SourceDocument,
+        rules: object,
+        result: ParseResult,
+    ) -> None:
+        """Extract imports and selectors from a CSS rule list."""
+
         for rule in rules:
-            if getattr(rule, "type", None) == "error":
+            rule_type = getattr(rule, "type", None)
+
+            if rule_type == "error":
                 location = document.location_at(
                     _rule_offset(document, rule)
                 )
@@ -69,13 +90,43 @@ class CssParser:
                 )
                 continue
 
-            rule_type = getattr(rule, "type", None)
-
             if rule_type == "at-rule":
                 self._extract_import(
                     file=file,
                     document=document,
                     rule=rule,
+                    result=result,
+                )
+
+                content = getattr(rule, "content", None)
+                if content is None:
+                    continue
+
+                at_keyword = getattr(rule, "lower_at_keyword", "")
+
+                if at_keyword not in {
+                    "media",
+                    "supports",
+                    "layer",
+                    "container",
+                    "document",
+                    "scope",
+                    "starting-style",
+                    "keyframes",
+                    "-webkit-keyframes",
+                }:
+                    continue
+
+                nested_rules = tinycss2.parse_rule_list(
+                    content,
+                    skip_comments=True,
+                    skip_whitespace=True,
+                )
+
+                self._extract_rules(
+                    file=file,
+                    document=document,
+                    rules=nested_rules,
                     result=result,
                 )
                 continue
@@ -87,8 +138,6 @@ class CssParser:
                     rule=rule,
                     result=result,
                 )
-
-        return result
 
     @staticmethod
     def _extract_import(

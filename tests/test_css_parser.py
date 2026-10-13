@@ -150,3 +150,104 @@ def test_css_selector_preserves_location(tmp_path: Path) -> None:
 
     assert selector.location is not None
     assert selector.location.line == 4
+
+
+
+def test_extracts_selectors_nested_in_css_at_rules(
+    tmp_path: Path,
+) -> None:
+    file, document = make_css(
+        tmp_path,
+        """
+@media (max-width: 768px) {
+    .mobile-menu {
+        display: block;
+    }
+}
+
+@supports (display: grid) {
+    .dashboard {
+        display: grid;
+    }
+}
+
+@layer components {
+    .card {
+        color: red;
+    }
+}
+""",
+    )
+
+    result = CssParser().parse(file, document)
+
+    selectors = [
+        item.value
+        for item in result.observations
+        if item.kind is ReferenceKind.DOM_SELECTOR
+    ]
+
+    assert selectors == [
+        ".mobile-menu",
+        ".dashboard",
+        ".card",
+    ]
+
+
+def test_font_face_declarations_do_not_produce_parse_errors(
+    tmp_path: Path,
+) -> None:
+    file, document = make_css(
+        tmp_path,
+        """
+@font-face {
+    font-family: "Example";
+    src: url("example.woff2");
+}
+
+.card {
+    color: red;
+}
+""",
+    )
+
+    result = CssParser().parse(file, document)
+
+    selectors = [
+        item.value
+        for item in result.observations
+        if item.kind is ReferenceKind.DOM_SELECTOR
+    ]
+
+    assert selectors == [".card"]
+    assert not [
+        diagnostic
+        for diagnostic in result.diagnostics
+        if diagnostic.severity == "warning"
+    ]
+
+
+def test_nested_css_selector_preserves_original_source_location(
+    tmp_path: Path,
+) -> None:
+    content = (
+        "@media (max-width: 768px) {\n"
+        "    .mobile-menu {\n"
+        "        display: block;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    file, document = make_css(tmp_path, content)
+    result = CssParser().parse(file, document)
+
+    selector = next(
+        item
+        for item in result.observations
+        if item.kind is ReferenceKind.DOM_SELECTOR
+    )
+
+    assert selector.value == ".mobile-menu"
+    assert selector.location is not None
+    assert selector.location.line == 2
+    assert selector.location.column == 5
