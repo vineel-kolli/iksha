@@ -1,5 +1,12 @@
 """
 Reachability analysis for IKSHA.
+
+Find PHP candidates that may be loaded by reachable dynamic includes.
+
+Conservatively classify PHP candidates when a reachable include is dynamic.
+
+Without a resolvable target, any otherwise-unreachable PHP file may be loaded.
+
 """
 
 from collections import deque
@@ -9,6 +16,11 @@ from iksha.analysis.reachability_result import (
     ReachabilityResult,
 )
 from iksha.domain.file import File
+from iksha.domain.reference import (
+    Reference,
+    ReferenceKind,
+    ResolutionStatus,
+)
 from iksha.domain.states import ReachabilityState
 from iksha.graph.dependency import DependencyGraph
 
@@ -30,6 +42,7 @@ class ReachabilityAnalyzer:
         self,
         entry_points: tuple[File, ...],
         files: list[File],
+        references: list[Reference] | None = None,
     ) -> ReachabilityResult:
         """
         Classify every supplied project file.
@@ -55,6 +68,11 @@ class ReachabilityAnalyzer:
         reachable = self._reachable_files(
             entry_points,
         )
+        potentially_reachable = self._potentially_reachable_files(
+            reachable,
+            files,
+            references or [],
+        )
 
         classifications = [
             FileReachability(
@@ -62,7 +80,11 @@ class ReachabilityAnalyzer:
                 state=(
                     ReachabilityState.REACHABLE
                     if file in reachable
-                    else ReachabilityState.UNREACHABLE
+                    else (
+                        ReachabilityState.POTENTIALLY_REACHABLE
+                        if file in potentially_reachable
+                        else ReachabilityState.UNREACHABLE
+                    )
                 ),
             )
             for file in sorted_files
@@ -98,6 +120,41 @@ class ReachabilityAnalyzer:
         return file in self._reachable_files(
             tuple(entry_points),
         )
+
+    def _potentially_reachable_files(
+        self,
+        reachable: set[File],
+        files: list[File],
+        references: list[Reference],
+    ) -> set[File]:
+        """Find PHP candidates that may be loaded by reachable dynamic includes.
+
+        Conservatively classify PHP candidates when a reachable include is dynamic.
+
+        Without a resolvable target, any otherwise-unreachable PHP file may be loaded."""
+
+        dynamic_sources = {
+            reference.source
+            for reference in references
+            if (
+                reference.source in reachable
+                and reference.kind in {
+                    ReferenceKind.INCLUDE,
+                    ReferenceKind.REQUIRE,
+                }
+                and reference.status is ResolutionStatus.DYNAMIC
+            )
+        }
+
+        return {
+            file
+            for file in files
+            if (
+                file not in reachable
+                and file.file_type == "php"
+                and dynamic_sources
+            )
+        }
 
     def _reachable_files(
         self,

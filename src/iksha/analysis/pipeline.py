@@ -261,6 +261,7 @@ class AnalysisPipeline:
         ).analyze(
             entry_points=entry_points,
             files=list(self.project.files.values()),
+            references=result.references,
         )
 
         return result

@@ -361,6 +361,8 @@ def test_pipeline_warns_when_source_is_truncated(
         and "truncated" in diagnostic.message.lower()
         for diagnostic in result.diagnostics
     )
+
+
 def test_pipeline_records_reachability_for_configured_entry_points(
     tmp_path: Path,
 ) -> None:
@@ -427,6 +429,71 @@ def test_pipeline_records_reachability_for_configured_entry_points(
         unused_file,
     ) is ReachabilityState.UNREACHABLE
 
+
+def test_pipeline_marks_php_candidates_potentially_reachable_for_dynamic_include(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<?php include $template; ?>",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates" / "dashboard.php").write_text(
+        "<?php echo 1; ?>",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "orphan.php").write_text(
+        "<?php echo 2; ?>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(
+        tmp_path,
+    ).scan()
+
+    loaded = load_config(
+        tmp_path,
+        cli_overrides={
+            "entryPoints": [
+                "index.php",
+            ],
+        },
+    )
+
+    pipeline = create_analysis_pipeline(
+        project,
+        config=loaded.config,
+    )
+
+    result = pipeline.run()
+
+    assert result.reachability is not None
+
+    index_file = project.get_by_relative_path("index.php")
+    dashboard_file = project.get_by_relative_path(
+        "templates/dashboard.php",
+    )
+    orphan_file = project.get_by_relative_path("orphan.php")
+
+    assert index_file is not None
+    assert dashboard_file is not None
+    assert orphan_file is not None
+
+    assert result.reachability.state_for(
+        index_file,
+    ) is ReachabilityState.REACHABLE
+
+    assert result.reachability.state_for(
+        dashboard_file,
+    ) is ReachabilityState.POTENTIALLY_REACHABLE
+
+    assert result.reachability.state_for(
+        orphan_file,
+    ) is ReachabilityState.POTENTIALLY_REACHABLE
+
+    assert list(result.graph.edges()) == []
 
 def test_pipeline_keeps_reachability_unknown_without_entry_points(
     tmp_path: Path,
