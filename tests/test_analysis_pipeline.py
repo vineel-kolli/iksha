@@ -970,3 +970,53 @@ def test_pipeline_returns_unknown_when_html_source_cannot_be_loaded(
     assert len(usages) == 1
     assert usages[0].selector == ".card"
     assert usages[0].state is UsageState.UNKNOWN
+
+
+def test_pipeline_marks_html_incomplete_when_parser_reports_error(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from iksha.parsing.html import HtmlParser
+    from iksha.parsing.result import Diagnostic
+
+    (tmp_path / "index.html").write_text(
+        '<div class="other"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".card { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+
+    original_parse = HtmlParser.parse
+
+    def parse_with_error(self, file, document):
+        result = original_parse(self, file, document)
+        result.diagnostics.append(
+            Diagnostic(
+                message="Simulated HTML parser failure",
+                severity="error",
+                source=file,
+            )
+        )
+        return result
+
+    monkeypatch.setattr(HtmlParser, "parse", parse_with_error)
+
+    result = make_pipeline(project).run()
+
+    html_file = project.get_by_relative_path("index.html")
+    css_file = project.get_by_relative_path("style.css")
+
+    assert html_file is not None
+    assert css_file is not None
+
+    assert html_file in result.incomplete_files
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert len(usages) == 1
+    assert usages[0].selector == ".card"
+    assert usages[0].state is UsageState.UNKNOWN

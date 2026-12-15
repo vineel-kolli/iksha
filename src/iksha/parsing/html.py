@@ -78,7 +78,7 @@ class HtmlParser:
             result.diagnostics.append(
                 Diagnostic(
                     message=f"HTML parse error: {exc}",
-                    severity="warning",
+                    severity="error",
                     source=file,
                 )
             )

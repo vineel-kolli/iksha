@@ -207,7 +207,8 @@ class AnalysisPipeline:
                             document,
                         )
                     )
-
+            if not parse_result.success:
+                result.incomplete_files.add(file)
             result.diagnostics.extend(
                 parse_result.diagnostics
             )
