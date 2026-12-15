@@ -266,6 +266,35 @@ def _analyze_simple_selector(
     )
     combined_evidence = matching + dom_selector_usage.evidence
 
+    unresolved_dynamic_class_evidence = (
+        tuple(
+            observation
+            for observation in observations
+            if observation_kind is ReferenceKind.CLASS
+            and observation.kind is ReferenceKind.CLASS
+            and observation.confidence is Confidence.UNKNOWN
+            and observation.value != selector.value
+        )
+    )
+
+    if not combined_evidence and unresolved_dynamic_class_evidence:
+        evidence = unresolved_dynamic_class_evidence
+
+        matched_files = tuple(
+            dict.fromkeys(
+                observation.source
+                for observation in evidence
+                if observation.source is not None
+            )
+        )
+
+        return SelectorUsage(
+            selector=selector.raw,
+            state=UsageState.UNKNOWN,
+            evidence=evidence,
+            matched_files=matched_files,
+        )
+
     if not combined_evidence:
         if _html_usage_is_incomplete(
             html_documents,

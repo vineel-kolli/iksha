@@ -183,6 +183,68 @@ def test_missing_class_usage_is_statically_unused(
     assert result.state is UsageState.STATICALLY_UNUSED
     assert result.evidence == ()
 
+def test_dynamic_js_class_usage_prevents_statically_unused(
+    tmp_path: Path,
+):
+    observation = make_observation(
+        tmp_path,
+        ReferenceKind.CLASS,
+        "",
+        Confidence.UNKNOWN,
+    )
+
+    result = analyze_selector_usage(
+        ".active",
+        [observation],
+    )
+
+    assert result.state is UsageState.UNKNOWN
+    assert observation in result.evidence
+    assert observation.source in result.matched_files
+
+
+def test_dynamic_html_class_usage_prevents_statically_unused(
+    tmp_path: Path,
+):
+    observation = make_observation(
+        tmp_path,
+        ReferenceKind.CLASS,
+        "<?php echo $class ?>",
+        Confidence.UNKNOWN,
+    )
+
+    result = analyze_selector_usage(
+        ".active",
+        [observation],
+    )
+
+    assert result.state is UsageState.UNKNOWN
+    assert observation in result.evidence
+
+def test_certain_class_match_wins_over_dynamic_class_evidence(
+    tmp_path: Path,
+):
+    certain = make_observation(
+        tmp_path,
+        ReferenceKind.CLASS,
+        "active",
+        Confidence.CERTAIN,
+    )
+    dynamic = make_observation(
+        tmp_path,
+        ReferenceKind.CLASS,
+        "",
+        Confidence.UNKNOWN,
+    )
+
+    result = analyze_selector_usage(
+        ".active",
+        [certain, dynamic],
+    )
+
+    assert result.state is UsageState.DEFINITELY_USED
+    assert certain in result.evidence
+
 
 def test_unrelated_id_does_not_match_class_selector(
     tmp_path: Path,
