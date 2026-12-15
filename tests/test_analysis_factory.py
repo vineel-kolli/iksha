@@ -5,7 +5,9 @@ from iksha.domain.project import Project
 from iksha.inventory.project_inventory import ProjectInventory
 from iksha.parsing.defaults import register_default_parsers
 from iksha.source.loader import SourceLoader
+from dataclasses import replace
 
+from iksha.config.loader import load_config
 
 def create_project(tmp_path: Path) -> Project:
     """Create a minimal project for factory tests."""
@@ -69,3 +71,23 @@ def test_factory_accepts_custom_components(
     assert pipeline.project is project
     assert pipeline.parser_registry is parser_registry
     assert pipeline.source_loader is source_loader
+
+
+def test_factory_applies_configured_max_file_size(
+    tmp_path: Path,
+) -> None:
+
+    project = create_project(tmp_path)
+    config = load_config(project.root).config
+
+    config = replace(
+        config,
+        max_file_size_mb=1 / (1024 * 1024),
+    )
+
+    pipeline = create_analysis_pipeline(
+        project,
+        config=config,
+    )
+
+    assert pipeline.source_loader.max_file_size_bytes == 1
