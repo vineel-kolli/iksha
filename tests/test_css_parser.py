@@ -112,7 +112,8 @@ body.dark .card:hover {
     ]
 
     assert selectors == [
-        ".card,\n#login",
+        ".card",
+        "#login",
         "body.dark .card:hover",
     ]
 
@@ -126,6 +127,44 @@ body.dark .card:hover {
         item.confidence is Confidence.CERTAIN
         for item in selector_observations
     )
+
+
+def test_extracts_comma_separated_selectors_independently(
+    tmp_path: Path,
+) -> None:
+    file, document = make_css(
+        tmp_path,
+        ".card, .panel {\n    display: flex;\n}\n",
+    )
+
+    result = CssParser().parse(file, document)
+
+    selectors = [
+        item.value
+        for item in result.observations
+        if item.kind is ReferenceKind.DOM_SELECTOR
+    ]
+
+    assert selectors == [".card", ".panel"]
+
+
+def test_does_not_split_commas_inside_selector_functions(
+    tmp_path: Path,
+) -> None:
+    file, document = make_css(
+        tmp_path,
+        ":is(.card, .panel), .button {\n    display: flex;\n}\n",
+    )
+
+    result = CssParser().parse(file, document)
+
+    selectors = [
+        item.value
+        for item in result.observations
+        if item.kind is ReferenceKind.DOM_SELECTOR
+    ]
+
+    assert selectors == [":is(.card, .panel)", ".button"]
 
 
 def test_css_selector_preserves_location(tmp_path: Path) -> None:

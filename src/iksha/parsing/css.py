@@ -173,6 +173,7 @@ class CssParser:
             )
         )
 
+
     @staticmethod
     def _extract_selector(
         file: File,
@@ -180,29 +181,52 @@ class CssParser:
         rule: object,
         result: ParseResult,
     ) -> None:
-        """Extract the raw selector prelude from a qualified CSS rule."""
+        """Extract individual selectors from a qualified CSS rule."""
 
         prelude = getattr(rule, "prelude", None)
 
         if not prelude:
             return
 
-        selector = tinycss2.serialize(prelude).strip()
+        selector_groups = prelude
 
-        if not selector:
-            return
+        selectors: list[str] = []
+        current_tokens = []
+
+        for token in selector_groups:
+            if getattr(token, "type", "") == "literal" and getattr(
+                token,
+                "value",
+                None,
+            ) == ",":
+                selector = tinycss2.serialize(current_tokens).strip()
+
+                if selector:
+                    selectors.append(selector)
+
+                current_tokens = []
+                continue
+
+            current_tokens.append(token)
+
+        final_selector = tinycss2.serialize(current_tokens).strip()
+
+        if final_selector:
+            selectors.append(final_selector)
 
         offset = _rule_offset(document, rule)
+        location = document.location_at(offset)
 
-        result.observations.append(
-            Observation(
-                source=file,
-                kind=ReferenceKind.DOM_SELECTOR,
-                value=selector,
-                location=document.location_at(offset),
-                confidence=Confidence.CERTAIN,
+        for selector in selectors:
+            result.observations.append(
+                Observation(
+                    source=file,
+                    kind=ReferenceKind.DOM_SELECTOR,
+                    value=selector,
+                    location=location,
+                    confidence=Confidence.CERTAIN,
+                )
             )
-        )
 
 
 def _rule_offset(document: SourceDocument, rule: object) -> int:
