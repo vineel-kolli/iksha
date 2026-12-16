@@ -2,6 +2,8 @@ from pathlib import Path
 
 from iksha.analysis.selector_usage import (
     analyze_selector_usage,
+    _is_document_level,
+    _required_names,
 )
 from iksha.domain.file import File
 from iksha.domain.reference import ReferenceKind
@@ -10,6 +12,7 @@ from iksha.parsing.html_document import HtmlDocument, HtmlElement
 from iksha.parsing.result import Observation
 from iksha.analysis.dynamic_evidence import DynamicEvidence
 from iksha.parsing.string_tokens import StringTokenIndex
+
 
 
 def make_observation(
@@ -1008,3 +1011,92 @@ def test_string_token_beats_unknown_dynamic_evidence(tmp_path: Path):
     )
 
     assert result.state is UsageState.POSSIBLY_USED
+
+def test_required_names_ignores_groups_and_attributes():
+    assert _required_names(".a.b > #c .d") == [
+        (ReferenceKind.CLASS, "a"),
+        (ReferenceKind.CLASS, "b"),
+        (ReferenceKind.ID, "c"),
+        (ReferenceKind.CLASS, "d"),
+    ]
+    assert _required_names(
+        ".a:not(.b) [class~=x] :is(.c, #d)"
+    ) == [(ReferenceKind.CLASS, "a")]
+
+
+def test_document_level_detection():
+    assert _is_document_level("body")
+    assert _is_document_level("html")
+    assert _is_document_level("html body")
+    assert _is_document_level(":root")
+    assert _is_document_level("body:hover")
+
+    assert not _is_document_level("body .x")
+    assert not _is_document_level(".x")
+    assert not _is_document_level("ul li")
+    assert not _is_document_level("")
+
+
+def test_body_selector_is_never_statically_unused():
+    body = analyze_selector_usage("body", [], {})
+    nested = analyze_selector_usage("html body", [], {})
+    other = analyze_selector_usage("div", [], {})
+
+    assert body.state is UsageState.POSSIBLY_USED
+    assert nested.state is UsageState.POSSIBLY_USED
+    assert other.state is UsageState.STATICALLY_UNUSED
+
+
+def test_complex_selector_with_every_class_used_separately(
+    tmp_path: Path,
+):
+    observations = [
+        make_observation(
+            tmp_path,
+            ReferenceKind.CLASS,
+            "menu",
+            Confidence.CERTAIN,
+        ),
+        make_observation(
+            tmp_path,
+            ReferenceKind.CLASS,
+            "item",
+            Confidence.CERTAIN,
+        ),
+    ]
+
+    descendant = analyze_selector_usage(
+        ".menu .item",
+        observations,
+        {},
+    )
+    child = analyze_selector_usage(
+        ".menu > .item",
+        observations,
+        {},
+    )
+
+    assert descendant.state is UsageState.POSSIBLY_USED
+    assert len(descendant.evidence) == 2
+    assert child.state is UsageState.POSSIBLY_USED
+
+
+def test_complex_selector_with_one_unused_class_is_unused(
+    tmp_path: Path,
+):
+    observations = [
+        make_observation(
+            tmp_path,
+            ReferenceKind.CLASS,
+            "menu",
+            Confidence.CERTAIN,
+        ),
+    ]
+
+    result = analyze_selector_usage(
+        ".menu .ghost",
+        observations,
+        {},
+    )
+
+    assert result.state is UsageState.STATICALLY_UNUSED

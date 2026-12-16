@@ -1317,3 +1317,66 @@ def test_pipeline_string_literal_classes_are_possibly_used(
     assert states[".item"] is UsageState.POSSIBLY_USED
     assert states[".badge"] is UsageState.POSSIBLY_USED
     assert states[".cold"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_complex_selector_with_js_added_class(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="menu"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "app.js").write_text(
+        'el.classList.add("item");',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".menu .item { color: red; }\n"
+        ".menu .ghost { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".menu .item"] is UsageState.POSSIBLY_USED
+    assert states[".menu .ghost"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_static_complex_match_is_still_definite(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="menu"><span class="item"></span></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".menu .item { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".menu .item"] is UsageState.DEFINITELY_USED
+
+
+def test_pipeline_body_rule_in_php_partial_is_not_unused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<p>partial without a body tag</p>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "body { margin: 0; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states["body"] is UsageState.POSSIBLY_USED

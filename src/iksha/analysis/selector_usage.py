@@ -9,8 +9,10 @@ semantics are not guessed, and a selector is never reported
 STATICALLY_UNUSED while dynamic evidence could plausibly produce it.
 """
 
+
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -145,18 +147,24 @@ def analyze_selector_usage(
                 state=UsageState.UNKNOWN,
             )
 
-        dynamic = _dynamic_usage(parsed, dynamic_evidence)
-
-        if dynamic is not None:
+        if _is_document_level(selector):
             return SelectorUsage(
                 selector=selector,
-                state=dynamic.state,
-                evidence=dynamic.observations,
-                matched_files=_files_from_dynamic_observations(
-                    dynamic.observations,
-                ),
-                dynamic_evidence=dynamic.observations,
+                state=UsageState.POSSIBLY_USED,
             )
+
+        if parsed.kind is SelectorKind.COMPLEX:
+            complex_usage = _complex_usage(
+                selector,
+                observations,
+                html_documents,
+                incomplete_files,
+                dynamic_evidence,
+                string_tokens,
+            )
+
+            if complex_usage is not None:
+                return complex_usage
 
         return SelectorUsage(
             selector=selector,
@@ -306,7 +314,161 @@ def _dynamic_usage(
         ),
     )
 
+_NAME_PATTERN = re.compile(r"([.#])(-?[_a-zA-Z][\w-]*)")
+_COMBINATORS = re.compile(r"[\s>+~]+")
 
+
+def _strip_groups(raw: str) -> str:
+    """
+    Remove [...] and (...) groups, including their contents.
+
+    Names inside :not(), :is(), :has(), :where() and attribute
+    selectors are not required for a match, so they must never be
+    able to make a selector look unused.
+    """
+
+    kept: list[str] = []
+    depth = 0
+    quote = ""
+
+    for character in raw:
+        if quote:
+            if character == quote:
+                quote = ""
+            continue
+
+        if depth and character in "\"'":
+            quote = character
+            continue
+
+        if character in "[(":
+            depth += 1
+            continue
+
+        if character in "])":
+            depth = max(depth - 1, 0)
+            continue
+
+        if depth == 0:
+            kept.append(character)
+
+    return "".join(kept)
+
+
+def _required_names(raw: str) -> list[tuple[ReferenceKind, str]]:
+    """Return the class and ID names a selector requires, in order."""
+
+    names: list[tuple[ReferenceKind, str]] = []
+
+    for marker, name in _NAME_PATTERN.findall(_strip_groups(raw)):
+        kind = (
+            ReferenceKind.CLASS
+            if marker == "."
+            else ReferenceKind.ID
+        )
+
+        if (kind, name) not in names:
+            names.append((kind, name))
+
+    return names
+
+
+def _is_document_level(raw: str) -> bool:
+    """Return whether the selector only targets html, body or :root."""
+
+    if _required_names(raw):
+        return False
+
+    text = _strip_groups(raw).strip()
+
+    if not text:
+        return False
+
+    last = _COMBINATORS.split(text)[-1]
+
+    if last.startswith(":root"):
+        return True
+
+    return last.split(":")[0].lower() in {"html", "body"}
+
+
+def _complex_usage(
+    selector: str,
+    observations: list[Observation],
+    html_documents: Mapping[File, HtmlDocument] | None,
+    incomplete_files: set[File],
+    dynamic_evidence: DynamicEvidence,
+    string_tokens: StringTokenIndex | None,
+) -> SelectorUsage | None:
+    """
+    Judge a complex selector from the evidence for each required name.
+
+    Returns None when the selector requires no class or ID.
+    """
+
+    required = _required_names(selector)
+
+    if not required:
+        return None
+
+    usages = [
+        _analyze_simple_selector(
+            parse_selector(
+                ("." if kind is ReferenceKind.CLASS else "#") + name
+            ),
+            kind,
+            observations,
+            html_documents,
+            incomplete_files,
+            dynamic_evidence,
+            string_tokens,
+        )
+        for kind, name in required
+    ]
+
+    if any(
+        usage.state is UsageState.STATICALLY_UNUSED
+        for usage in usages
+    ):
+        return SelectorUsage(
+            selector=selector,
+            state=UsageState.STATICALLY_UNUSED,
+        )
+
+    # Every required name has evidence somewhere, but no static HTML
+    # element satisfied the whole selector: it may still match once
+    # classes are added or elements are moved at runtime.
+    state = (
+        UsageState.UNKNOWN
+        if any(usage.state is UsageState.UNKNOWN for usage in usages)
+        else UsageState.POSSIBLY_USED
+    )
+
+    return SelectorUsage(
+        selector=selector,
+        state=state,
+        evidence=tuple(
+            dict.fromkeys(
+                observation
+                for usage in usages
+                for observation in usage.evidence
+            )
+        ),
+        matched_files=tuple(
+            dict.fromkeys(
+                file
+                for usage in usages
+                for file in usage.matched_files
+            )
+        ),
+        dynamic_evidence=tuple(
+            dict.fromkeys(
+                observation
+                for usage in usages
+                for observation in usage.dynamic_evidence
+            )
+        ),
+    )
 def _complex_components(raw: str) -> list[str]:
     """Split a descendant or child selector into its components."""
 
