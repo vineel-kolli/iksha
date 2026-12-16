@@ -120,11 +120,14 @@ class AnalysisPipeline:
         self.source_loader = source_loader
         self.parser_registry = parser_registry
         self.resolver_registry = resolver_registry
-        self.config = (
-            config
-            if config is not None
-            else load_config(project.root).config
-        )
+        if config is None:
+            loaded = load_config(project.root)
+            config = loaded.config
+
+            if config_diagnostics is None:
+                config_diagnostics = loaded.diagnostics
+
+        self.config = config
         self.config_diagnostics = list(
             config_diagnostics or ()
         )
