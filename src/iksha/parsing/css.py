@@ -112,8 +112,6 @@ class CssParser:
                     "document",
                     "scope",
                     "starting-style",
-                    "keyframes",
-                    "-webkit-keyframes",
                 }:
                     continue
 

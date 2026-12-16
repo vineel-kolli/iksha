@@ -40,7 +40,7 @@ from iksha.parsing.string_tokens import (
     inline_blocks,
     mask_outside_blocks,
 )
-
+from iksha.parsing.css import CssParser
 @dataclass
 class AnalysisResult:
     """Complete result produced by one pipeline execution."""
@@ -79,6 +79,9 @@ class AnalysisResult:
     )
     string_tokens: StringTokenIndex = field(
         default_factory=StringTokenIndex
+    )
+    inline_selectors: dict[File, list[Observation]] = field(
+        default_factory=dict
     )
     reachability: ReachabilityResult | None = None
 
@@ -224,6 +227,12 @@ class AnalysisPipeline:
                     document,
                     parse_result,
                 )
+                self._parse_inline_styles(
+                    file,
+                    document,
+                    parse_result,
+                    result.inline_selectors,
+                )
 
             self._index_string_tokens(
                 file,
@@ -279,6 +288,7 @@ class AnalysisPipeline:
             result.incomplete_files,
             result.dynamic_evidence,
             result.string_tokens,
+            result.inline_selectors,
         )
         entry_points = EntryPointResolver(
             self.project,
@@ -316,7 +326,33 @@ class AnalysisPipeline:
 
         parse_result.observations.extend(script_result.observations)
         parse_result.diagnostics.extend(script_result.diagnostics)
+    def _parse_inline_styles(
+        self,
+        file: File,
+        document,
+        parse_result,
+        inline_selectors: dict[File, list[Observation]],
+    ) -> None:
+        """Parse inline <style> blocks of an HTML or PHP file as CSS."""
 
+        masked = mask_outside_blocks(document.text, "style")
+
+        if masked is None:
+            return
+
+        style_document = replace(document, text=masked)
+        style_result = CssParser().parse(file, style_document)
+
+        # Parse diagnostics are dropped on purpose: PHP-templated CSS
+        # produces noise, and inline CSS is best-effort evidence.
+        for observation in style_result.observations:
+            if observation.kind is ReferenceKind.DOM_SELECTOR:
+                inline_selectors.setdefault(file, []).append(
+                    observation
+                )
+            else:
+                # @import resolves relative to the page.
+                parse_result.observations.append(observation)
     @staticmethod
     def _index_string_tokens(
         file: File,
@@ -360,7 +396,8 @@ class AnalysisPipeline:
         html_documents: dict[File, HtmlDocument],
         incomplete_files: set[File],
         dynamic_evidence: DynamicEvidence,
-        string_tokens: StringTokenIndex, 
+        string_tokens: StringTokenIndex,
+        inline_selectors: dict[File, list[Observation]] 
     ) -> SelectorUsageResult:
         """Correlate CSS selector observations with usage evidence."""
 
@@ -383,18 +420,18 @@ class AnalysisPipeline:
         result: dict[File, tuple[SelectorUsage, ...]] = {}
 
         for file in self._project_files():
-            if file.file_type != "css":
-                continue
-
-            selectors = [
-                observation
-                for observation in observations
-                if (
-                    observation.source is file
-                    and observation.kind
-                    is ReferenceKind.DOM_SELECTOR
-                )
-            ]
+            if file.file_type == "css":
+                selectors = [
+                    observation
+                    for observation in observations
+                    if (
+                        observation.source is file
+                        and observation.kind
+                        is ReferenceKind.DOM_SELECTOR
+                    )
+                ]
+            else:
+                selectors = inline_selectors.get(file, [])
 
             if not selectors:
                 continue

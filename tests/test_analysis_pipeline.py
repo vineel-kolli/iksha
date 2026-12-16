@@ -1380,3 +1380,93 @@ def test_pipeline_body_rule_in_php_partial_is_not_unused(
     states = states_for(result, project, "style.css")
 
     assert states["body"] is UsageState.POSSIBLY_USED
+
+
+def test_pipeline_keyframe_steps_are_not_selectors(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="spinner"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "@keyframes spin {\n"
+        "  from { opacity: 0; }\n"
+        "  50% { opacity: 0.5; }\n"
+        "  to { opacity: 1; }\n"
+        "}\n"
+        ".spinner { animation: spin 1s; }\n"
+        "@media (min-width: 1px) { .spinner { color: red; } }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert set(states) == {".spinner"}
+    assert states[".spinner"] is UsageState.DEFINITELY_USED
+
+
+def test_pipeline_inline_style_selectors_use_page_evidence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        "<style>\n"
+        ".used { color: red; }\n"
+        ".dead { color: blue; }\n"
+        "</style>\n"
+        '<div class="used"></div>\n',
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "index.html")
+
+    assert states[".used"] is UsageState.DEFINITELY_USED
+    assert states[".dead"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_inline_style_does_not_count_as_usage(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        "<style>.dead { color: blue; }</style>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".dead { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".dead"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_inline_style_import_is_a_dependency(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<style>@import "base.css";</style>',
+        encoding="utf-8",
+    )
+    (tmp_path / "base.css").write_text(
+        ".x { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    imports = [
+        reference
+        for reference in result.references
+        if reference.kind is ReferenceKind.IMPORT
+    ]
+
+    assert len(imports) == 1
+    assert imports[0].resolved
