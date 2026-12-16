@@ -14,7 +14,11 @@ from iksha.domain.reference import Confidence, ReferenceKind
 from iksha.domain.source_location import SourceLocation
 from iksha.parsing.html_document import HtmlDocument, HtmlElement
 from iksha.parsing.result import Diagnostic, Observation, ParseResult
-from iksha.parsing.support import failed_source_result, looks_dynamic
+from iksha.parsing.support import (
+    failed_source_result,
+    looks_dynamic,
+    split_class_value,
+)
 from iksha.source.document import SourceDocument
 
 
@@ -260,29 +264,40 @@ class _HtmlExtractor(HTMLParser):
         if not value:
             return
 
-        if looks_dynamic(value):
-            self._result.observations.append(
-                Observation(
-                    source=self._file,
-                    kind=ReferenceKind.CLASS,
-                    value=value,
-                    location=location,
-                    confidence=Confidence.UNKNOWN,
+        for token in split_class_value(value):
+            if token.dynamic:
+                self._result.observations.append(
+                    Observation(
+                        source=self._file,
+                        kind=ReferenceKind.CLASS,
+                        value=token.text,
+                        location=location,
+                        confidence=Confidence.UNKNOWN,
+                    )
                 )
-            )
-            return
 
-        for name in value.split():
+                for fragment in token.fragments:
+                    self._result.observations.append(
+                        Observation(
+                            source=self._file,
+                            kind=ReferenceKind.CLASS,
+                            value=fragment,
+                            location=location,
+                            confidence=Confidence.LOW,
+                        )
+                    )
+
+                continue
+
             self._result.observations.append(
                 Observation(
                     source=self._file,
                     kind=ReferenceKind.CLASS,
-                    value=name,
+                    value=token.text,
                     location=location,
                     confidence=Confidence.CERTAIN,
                 )
             )
-
     def _handle_id(
         self,
         attributes: dict[str, str],

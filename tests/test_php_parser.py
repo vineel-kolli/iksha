@@ -288,3 +288,268 @@ def test_parser_handles_php_and_html_mixed_content(
 
     assert result.observations[0].value == "header.php"
     assert result.observations[1].value == "footer.php"
+
+
+def test_apostrophe_in_html_does_not_hide_later_include(
+    tmp_path: Path,
+):
+    file, document = make_source(
+        tmp_path,
+        "<p>Don't panic</p> <?php include 'a.php'; ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert [o.value for o in result.observations] == ["a.php"]
+
+
+def test_hash_in_html_does_not_hide_later_include(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        "<a href=#top>Top</a> <?php include 'a.php'; ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert [o.value for o in result.observations] == ["a.php"]
+
+
+def test_double_slash_in_html_does_not_hide_later_include(
+    tmp_path: Path,
+):
+    file, document = make_source(
+        tmp_path,
+        "<p>see http://example.com</p> <?php include 'a.php'; ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert [o.value for o in result.observations] == ["a.php"]
+
+
+def test_include_word_in_html_text_is_not_a_reference(
+    tmp_path: Path,
+):
+    file, document = make_source(
+        tmp_path,
+        '<p>Prices include tax</p><p>require "x.php"</p>',
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert result.observations == []
+
+
+def test_variable_or_method_named_include_is_not_a_reference(
+    tmp_path: Path,
+):
+    file, document = make_source(
+        tmp_path,
+        "<?php $include = 1; echo $include; "
+        "$obj->include('x.php'); Foo::require('y.php'); ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert result.observations == []
+
+
+def test_close_tag_in_comment_returns_to_html(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        '<?php // note ?>\n<p>include "x.php"</p>',
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert result.observations == []
+
+
+def test_dynamic_include_stops_at_close_tag(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        "<?php include $page ?><p>after</p>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert [o.value for o in result.observations] == ["$page"]
+
+
+def test_location_line_accounts_for_html_before_php(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        "<h1>Hi</h1>\n<p>x</p>\n<?php include 'a.php'; ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert result.observations[0].location.line == 3
+
+
+def test_file_without_php_tags_has_no_references(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        'include "a.php";',
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert result.observations == []
+
+def parse_one(tmp_path: Path, code: str):
+    file, document = make_source(tmp_path, code)
+    result = PHPParser().parse(file, document)
+
+    assert len(result.observations) == 1
+
+    return result.observations[0]
+
+
+def test_concatenated_include_is_dynamic_not_certain(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php include 'pages/' . $page . '.php'; ?>",
+    )
+
+    assert observation.value == "'pages/' . $page . '.php'"
+    assert observation.confidence is Confidence.UNKNOWN
+
+
+def test_dirname_expression_is_read_in_full(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php include dirname(__FILE__) . '/a.php'; ?>",
+    )
+
+    assert observation.value == "dirname(__FILE__) . '/a.php'"
+    assert observation.confidence is Confidence.HIGH
+
+
+def test_multiline_expression_is_read_in_full(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php\ninclude __DIR__\n    . '/includes/a.php';\n?>",
+    )
+
+    assert observation.value == "__DIR__ . '/includes/a.php'"
+    assert observation.confidence is Confidence.HIGH
+
+
+def test_concatenation_spacing_is_normalized(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php require __DIR__.'/a.php'; ?>",
+    )
+
+    assert observation.value == "__DIR__ . '/a.php'"
+
+
+def test_parenthesized_literal_is_certain(tmp_path: Path):
+    observation = parse_one(tmp_path, "<?php include('a.php'); ?>")
+
+    assert observation.value == "a.php"
+    assert observation.confidence is Confidence.CERTAIN
+
+
+def test_parenthesized_static_expression_is_unwrapped(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php require_once(__DIR__ . '/a.php'); ?>",
+    )
+
+    assert observation.value == "__DIR__ . '/a.php'"
+    assert observation.confidence is Confidence.HIGH
+
+
+def test_constant_expression_is_unknown(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php include BASE_PATH . '/h.php'; ?>",
+    )
+
+    assert observation.value == "BASE_PATH . '/h.php'"
+    assert observation.confidence is Confidence.UNKNOWN
+
+
+def test_interpolated_double_quoted_path_is_dynamic(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        '<?php include "$dir/a.php"; ?>',
+    )
+
+    assert observation.value == '"$dir/a.php"'
+    assert observation.confidence is Confidence.UNKNOWN
+
+
+def test_escaped_dollar_in_double_quotes_is_still_literal(
+    tmp_path: Path,
+):
+    observation = parse_one(
+        tmp_path,
+        r'<?php include "price\$.php"; ?>',
+    )
+
+    assert observation.confidence is Confidence.CERTAIN
+
+
+def test_error_suppression_operator_is_ignored(tmp_path: Path):
+    observation = parse_one(tmp_path, "<?php @include 'a.php'; ?>")
+
+    assert observation.value == "a.php"
+
+
+def test_include_followed_by_or_die_keeps_only_the_path(
+    tmp_path: Path,
+):
+    observation = parse_one(
+        tmp_path,
+        "<?php include 'a.php' or die('missing'); ?>",
+    )
+
+    assert observation.value == "a.php"
+
+
+def test_include_inside_if_condition(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php if (include 'a.php') { echo 1; } ?>",
+    )
+
+    assert observation.value == "a.php"
+
+
+def test_both_branches_of_ternary_include_are_found(tmp_path: Path):
+    file, document = make_source(
+        tmp_path,
+        "<?php $x ? include 'a.php' : include 'b.php'; ?>",
+    )
+
+    result = PHPParser().parse(file, document)
+
+    assert [o.value for o in result.observations] == ["a.php", "b.php"]
+    assert all(
+        o.confidence is Confidence.CERTAIN
+        for o in result.observations
+    )
+
+
+def test_comment_inside_expression_is_dropped(tmp_path: Path):
+    observation = parse_one(
+        tmp_path,
+        "<?php include 'a.php' /* why */; ?>",
+    )
+
+    assert observation.value == "a.php"
+
+
+def test_function_call_arguments_do_not_end_the_expression(
+    tmp_path: Path,
+):
+    observation = parse_one(
+        tmp_path,
+        "<?php include get_path('a', 'b') . '.php'; ?>",
+    )
+
+    assert observation.value == "get_path('a', 'b') . '.php'"
+    assert observation.confidence is Confidence.UNKNOWN

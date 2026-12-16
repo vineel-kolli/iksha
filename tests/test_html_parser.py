@@ -71,3 +71,77 @@ def test_dynamic_class_is_not_certain(tmp_path: Path):
     assert observation.kind is ReferenceKind.CLASS
     assert observation.confidence is Confidence.UNKNOWN
     assert "<?=" in observation.value
+
+from iksha.parsing.support import split_class_value
+
+
+def class_observations(tmp_path: Path, markup: str):
+    file, document = make_html(tmp_path, markup)
+    result = HtmlParser().parse(file, document)
+
+    return [
+        (item.value, item.confidence)
+        for item in result.observations
+        if item.kind is ReferenceKind.CLASS
+    ]
+
+
+def test_static_class_next_to_dynamic_part_stays_certain(
+    tmp_path: Path,
+):
+    assert class_observations(
+        tmp_path,
+        '<div class="btn <?= $x ?>"></div>',
+    ) == [
+        ("btn", Confidence.CERTAIN),
+        ("<?= $x ?>", Confidence.UNKNOWN),
+    ]
+
+
+def test_partially_dynamic_token_keeps_static_fragment_as_low(
+    tmp_path: Path,
+):
+    assert class_observations(
+        tmp_path,
+        '<div class="btn-<?= $size ?>"></div>',
+    ) == [
+        ("btn-<?= $size ?>", Confidence.UNKNOWN),
+        ("btn-", Confidence.LOW),
+    ]
+
+
+def test_conditional_php_class_is_possible_evidence(tmp_path: Path):
+    assert class_observations(
+        tmp_path,
+        '<div class="card <?php if ($a): ?>active<?php endif; ?> panel">'
+        "</div>",
+    ) == [
+        ("card", Confidence.CERTAIN),
+        (
+            "<?php if ($a): ?>active<?php endif; ?>",
+            Confidence.UNKNOWN,
+        ),
+        ("active", Confidence.LOW),
+        ("panel", Confidence.CERTAIN),
+    ]
+
+
+def test_extra_whitespace_between_classes_is_ignored(tmp_path: Path):
+    assert class_observations(
+        tmp_path,
+        '<div class="  card   panel  "></div>',
+    ) == [
+        ("card", Confidence.CERTAIN),
+        ("panel", Confidence.CERTAIN),
+    ]
+
+
+def test_php_ternary_with_spaces_is_one_dynamic_token():
+    tokens = split_class_value(
+        "card <?= $a ? 'x' : 'y' ?>"
+    )
+
+    assert [(t.text, t.dynamic) for t in tokens] == [
+        ("card", False),
+        ("<?= $a ? 'x' : 'y' ?>", True),
+    ]

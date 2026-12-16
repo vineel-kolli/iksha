@@ -293,3 +293,44 @@ def test_static_class_usage_has_no_file_target(tmp_path: Path):
     assert reference.status is not ResolutionStatus.EXTERNAL
     assert reference.evidence is not None
     assert reference.evidence.kind is ReferenceKind.CLASS
+
+
+def test_unevaluable_php_include_is_dynamic_not_missing(tmp_path: Path):
+    (tmp_path / "index.php").write_text("<?php ?>", encoding="utf-8")
+
+    extractor, project = make_extractor(tmp_path)
+    source = project.get_file(tmp_path / "index.php")
+
+    reference = extractor.extract(
+        make_observation(
+            source,
+            ReferenceKind.INCLUDE,
+            "BASE_PATH . '/header.php'",
+            confidence=Confidence.UNKNOWN,
+        )
+    )
+
+    assert reference is not None
+    assert reference.status is ResolutionStatus.DYNAMIC
+    assert reference.target is None
+
+
+def test_statically_evaluated_missing_include_stays_unresolved(
+    tmp_path: Path,
+):
+    (tmp_path / "index.php").write_text("<?php ?>", encoding="utf-8")
+
+    extractor, project = make_extractor(tmp_path)
+    source = project.get_file(tmp_path / "index.php")
+
+    reference = extractor.extract(
+        make_observation(
+            source,
+            ReferenceKind.INCLUDE,
+            "__DIR__ . '/missing.php'",
+            confidence=Confidence.HIGH,
+        )
+    )
+
+    assert reference is not None
+    assert reference.status is ResolutionStatus.UNRESOLVED

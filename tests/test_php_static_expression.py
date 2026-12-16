@@ -156,3 +156,15 @@ def test_php_comments_are_not_treated_as_part_of_path():
 
     assert result.resolved is False
     assert result.reason == "unsupported_expression"
+
+def test_concatenation_of_two_literals_is_not_one_string():
+    result = resolver().resolve("'a/' . 'b.php'")
+
+    assert result.resolved is False
+    assert result.reason == "unsupported_expression"
+
+
+def test_dir_with_multiple_literal_parts_is_not_supported():
+    result = resolver().resolve("__DIR__ . '/a/' . 'b.php'")
+
+    assert result.resolved is False
