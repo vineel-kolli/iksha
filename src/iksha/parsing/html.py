@@ -20,7 +20,7 @@ from iksha.parsing.support import (
     split_class_value,
 )
 from iksha.source.document import SourceDocument
-
+from iksha.parsing.php_mask import DYNAMIC_ATTRIBUTE, mask_php_for_html
 
 class HtmlParser:
     """Extract HTML references, usage evidence, and document structure."""
@@ -47,7 +47,7 @@ class HtmlParser:
         )
 
         try:
-            extractor.feed(document.text)
+            extractor.feed(mask_php_for_html(document.text))
             extractor.close()
         except Exception:
             # Structural parsing is best-effort. The existing parse()
@@ -76,7 +76,7 @@ class HtmlParser:
         )
 
         try:
-            extractor.feed(document.text)
+            extractor.feed(mask_php_for_html(document.text))
             extractor.close()
         except Exception as exc:
             result.diagnostics.append(
@@ -153,7 +153,8 @@ class _HtmlExtractor(HTMLParser):
                 attributes,
                 location,
             )
-
+        if DYNAMIC_ATTRIBUTE in attributes:
+            self._handle_unknown_attributes(location)
         self._handle_class(
             attributes,
             location,
@@ -248,6 +249,26 @@ class _HtmlExtractor(HTMLParser):
                 confidence=self._confidence(src),
             )
         )
+
+    def _handle_unknown_attributes(
+        self,
+        location: SourceLocation,
+    ) -> None:
+        """
+        PHP printed attributes straight into the tag, e.g.
+        ``<body <?php body_class(); ?>>``. Any class or ID could appear.
+        """
+
+        for kind in (ReferenceKind.CLASS, ReferenceKind.ID):
+            self._result.observations.append(
+                Observation(
+                    source=self._file,
+                    kind=kind,
+                    value="<?=?>",
+                    location=location,
+                    confidence=Confidence.UNKNOWN,
+                )
+            )
 
     def _handle_class(
         self,

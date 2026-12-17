@@ -27,12 +27,14 @@ from iksha.analysis.selectors import (
     SelectorKind,
     parse_selector,
 )
+from iksha.analysis.usage_index import HtmlIndex
 from iksha.domain.file import File
 from iksha.domain.reference import ReferenceKind
 from iksha.domain.states import Confidence, UsageState
 from iksha.parsing.html_document import HtmlDocument
 from iksha.parsing.result import Observation
 from iksha.parsing.string_tokens import StringTokenIndex
+
 
 @dataclass(frozen=True)
 class SelectorUsage:
@@ -53,6 +55,7 @@ def analyze_selector_usage(
     incomplete_files: set[File] | None = None,
     dynamic_evidence: DynamicEvidence | None = None,
     string_tokens: StringTokenIndex | None = None,
+    html_index: HtmlIndex | None = None,
 ) -> SelectorUsage:
     """
     Correlate one CSS selector with parser observations and HTML DOM matches.
@@ -87,6 +90,7 @@ def analyze_selector_usage(
     semantic_matches = _semantic_matches(
         selector,
         html_documents,
+        html_index,
     )
 
     if parsed.kind is SelectorKind.CLASS:
@@ -112,6 +116,7 @@ def analyze_selector_usage(
             html_documents,
             incomplete_files,
             dynamic_evidence,
+            string_tokens,
         )
         return _combine_usage_results(
             usage,
@@ -161,10 +166,26 @@ def analyze_selector_usage(
                 incomplete_files,
                 dynamic_evidence,
                 string_tokens,
+                html_index,
             )
 
             if complex_usage is not None:
                 return complex_usage
+
+        elif string_tokens is not None and parsed.value:
+            # <li> built in a PHP/JS string never appears in the
+            # static DOM, but it is weak evidence the tag exists.
+            tag_hits = string_tokens.lookup_tag(parsed.value)
+
+            if tag_hits:
+                return SelectorUsage(
+                    selector=selector,
+                    state=UsageState.POSSIBLY_USED,
+                    evidence=tag_hits,
+                    matched_files=_files_from_dynamic_observations(
+                        tag_hits,
+                    ),
+                )
 
         return SelectorUsage(
             selector=selector,
@@ -191,13 +212,18 @@ def _is_semantically_supported(
 def _semantic_matches(
     selector: str,
     html_documents: Mapping[File, HtmlDocument] | None,
+    html_index: HtmlIndex | None = None,
 ) -> tuple[SelectorMatchEvidence, ...]:
     if html_documents is None:
         return ()
 
     matches: list[SelectorMatchEvidence] = []
 
-    for source, document in html_documents.items():
+    for source, document in _candidate_documents(
+        selector,
+        html_documents,
+        html_index,
+    ):
         for element in match_selector(selector, document):
             matches.append(
                 SelectorMatchEvidence(
@@ -211,6 +237,53 @@ def _semantic_matches(
 
     return tuple(matches)
 
+
+def _candidate_documents(
+    selector: str,
+    html_documents: Mapping[File, HtmlDocument],
+    html_index: HtmlIndex | None,
+) -> list[tuple[File, HtmlDocument]]:
+    """
+    Return the documents that could contain a match.
+
+    Supported selectors are made of simple names only, so a document
+    lacking any of the tags, classes or IDs cannot match.
+    """
+
+    if html_index is None:
+        return list(html_documents.items())
+
+    parsed = parse_selector(selector)
+
+    if parsed.kind is SelectorKind.COMPLEX:
+        parts = [
+            parse_selector(component)
+            for component in _complex_components(parsed.raw)
+        ]
+    else:
+        parts = [parsed]
+
+    tags = [
+        part.value
+        for part in parts
+        if part.kind is SelectorKind.ELEMENT and part.value
+    ]
+    classes = [
+        part.value
+        for part in parts
+        if part.kind is SelectorKind.CLASS and part.value
+    ]
+    ids = [
+        part.value
+        for part in parts
+        if part.kind is SelectorKind.ID and part.value
+    ]
+
+    return [
+        (file, html_documents[file])
+        for file in html_index.candidates(tags, classes, ids)
+        if file in html_documents
+    ]
 
 def _combine_usage_results(
     usage: SelectorUsage,
@@ -315,6 +388,7 @@ def _dynamic_usage(
     )
 
 _NAME_PATTERN = re.compile(r"([.#])(-?[_a-zA-Z][\w-]*)")
+_TAG_PATTERN = re.compile(r"[A-Za-z][\w-]*")
 _COMBINATORS = re.compile(r"[\s>+~]+")
 
 
@@ -354,6 +428,37 @@ def _strip_groups(raw: str) -> str:
 
     return "".join(kept)
 
+def _required_tags(raw: str) -> list[str]:
+    """Return the element names a complex selector requires."""
+
+    tags: list[str] = []
+
+    for component in _complex_components(raw):
+        match = _TAG_PATTERN.match(component)
+
+        if match and match.group(0).lower() not in tags:
+            tags.append(match.group(0).lower())
+
+    return tags
+
+
+def _static_tags(
+    html_documents: Mapping[File, HtmlDocument] | None,
+    html_index: HtmlIndex | None = None,
+) -> frozenset[str]:
+    """Return every tag name present in the static HTML."""
+
+    if html_index is not None:
+        return html_index.tags
+
+    if html_documents is None:
+        return frozenset()
+
+    return frozenset(
+        element.tag
+        for document in html_documents.values()
+        for element in document.all_elements()
+    )
 
 def _required_names(raw: str) -> list[tuple[ReferenceKind, str]]:
     """Return the class and ID names a selector requires, in order."""
@@ -399,17 +504,51 @@ def _complex_usage(
     incomplete_files: set[File],
     dynamic_evidence: DynamicEvidence,
     string_tokens: StringTokenIndex | None,
+    html_index: HtmlIndex | None = None,
 ) -> SelectorUsage | None:
     """
     Judge a complex selector from the evidence for each required name.
 
-    Returns None when the selector requires no class or ID.
+    Every tag, class and ID the selector requires is judged on its own.
+    Returns None when nothing beyond the static DOM speaks for the
+    selector, so the caller reports it STATICALLY_UNUSED.
     """
+
+    tag_evidence: list[Observation] = []
+    static_tags = _static_tags(html_documents, html_index)
+
+    for tag in _required_tags(selector):
+        if tag in static_tags:
+            continue
+
+        hits = (
+            string_tokens.lookup_tag(tag)
+            if string_tokens is not None
+            else ()
+        )
+
+        if not hits:
+            return SelectorUsage(
+                selector=selector,
+                state=UsageState.STATICALLY_UNUSED,
+            )
+
+        tag_evidence.extend(hits)
 
     required = _required_names(selector)
 
     if not required:
-        return None
+        if not tag_evidence:
+            return None
+
+        return SelectorUsage(
+            selector=selector,
+            state=UsageState.POSSIBLY_USED,
+            evidence=tuple(tag_evidence),
+            matched_files=_files_from_dynamic_observations(
+                tuple(tag_evidence),
+            ),
+        )
 
     usages = [
         _analyze_simple_selector(
@@ -449,16 +588,28 @@ def _complex_usage(
         state=state,
         evidence=tuple(
             dict.fromkeys(
-                observation
-                for usage in usages
-                for observation in usage.evidence
+                (
+                    *tag_evidence,
+                    *(
+                        observation
+                        for usage in usages
+                        for observation in usage.evidence
+                    ),
+                )
             )
         ),
         matched_files=tuple(
             dict.fromkeys(
-                file
-                for usage in usages
-                for file in usage.matched_files
+                (
+                    *_files_from_dynamic_observations(
+                        tuple(tag_evidence),
+                    ),
+                    *(
+                        file
+                        for usage in usages
+                        for file in usage.matched_files
+                    ),
+                )
             )
         ),
         dynamic_evidence=tuple(
@@ -549,11 +700,12 @@ def _analyze_simple_selector(
                 selector=selector.raw,
                 state=UsageState.UNKNOWN,
             )
-        if (
-            observation_kind is ReferenceKind.CLASS
-            and string_tokens is not None
-        ):
-            token_hits = string_tokens.lookup(selector.value)
+        if string_tokens is not None and selector.value:
+            token_hits = (
+                string_tokens.lookup(selector.value)
+                if observation_kind is ReferenceKind.CLASS
+                else string_tokens.lookup_id(selector.value)
+            )
 
             if token_hits:
                 return SelectorUsage(

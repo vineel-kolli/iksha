@@ -6,9 +6,18 @@ dependency graph, and reachability analysis without putting
 language-specific logic into the orchestration layer.
 """
 
+from dataclasses import dataclass, field, replace
+
+from iksha.analysis.dynamic_evidence import DynamicEvidence
 from iksha.analysis.entry_points import EntryPointResolver
 from iksha.analysis.reachability import ReachabilityAnalyzer
 from iksha.analysis.reachability_result import ReachabilityResult
+from iksha.analysis.selector_usage import (
+    SelectorUsage,
+    analyze_selector_usage,
+)
+from iksha.analysis.selector_usage_result import SelectorUsageResult
+from iksha.analysis.usage_index import HtmlIndex
 from iksha.config.loader import load_config
 from iksha.config.model import Config
 from iksha.dependency.registry import ResolverRegistry
@@ -22,25 +31,20 @@ from iksha.domain.reference import (
 )
 from iksha.domain.resolution import ResolutionStatus
 from iksha.graph.dependency import DependencyGraph
+from iksha.parsing.css import CssParser
+from iksha.parsing.html_document import HtmlDocument
+from iksha.parsing.javascript import JavascriptParser
 from iksha.parsing.registry import ParserRegistry
 from iksha.parsing.result import Diagnostic, Observation
-from iksha.parsing.html_document import HtmlDocument
-from iksha.references.extractor import ReferenceExtractor
-from iksha.source.loader import SourceLoader
-from iksha.analysis.selector_usage_result import SelectorUsageResult
-from iksha.analysis.selector_usage import (
-    SelectorUsage,
-    analyze_selector_usage,
-)
-from iksha.analysis.dynamic_evidence import DynamicEvidence
-from dataclasses import dataclass, field, replace
-from iksha.parsing.javascript import JavascriptParser
 from iksha.parsing.string_tokens import (
     StringTokenIndex,
     inline_blocks,
     mask_outside_blocks,
 )
-from iksha.parsing.css import CssParser
+from iksha.references.extractor import ReferenceExtractor
+from iksha.source.loader import SourceLoader
+
+
 @dataclass
 class AnalysisResult:
     """Complete result produced by one pipeline execution."""
@@ -419,7 +423,7 @@ class AnalysisPipeline:
                 )
             )
         ]
-
+        html_index = HtmlIndex.from_documents(html_documents)
         result: dict[File, tuple[SelectorUsage, ...]] = {}
 
         for file in self._project_files():
@@ -447,6 +451,7 @@ class AnalysisPipeline:
                     incomplete_files=incomplete_files,
                     dynamic_evidence=dynamic_evidence,
                     string_tokens=string_tokens,
+                    html_index=html_index,
                 )
                 for selector in selectors
             )

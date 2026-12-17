@@ -186,3 +186,23 @@ def test_mask_outside_blocks_preserves_offsets_and_lines():
 
 def test_mask_returns_none_without_blocks():
     assert mask_outside_blocks("<p>hi</p>", "script") is None
+
+
+
+
+def test_tags_and_ids_in_strings_are_indexed_at_low_confidence():
+    index = StringTokenIndex()
+    source = make_file("app.js")
+
+    index.add_text(
+        source,
+        "a.innerHTML = '<ul><li id=\"row\">x</li></ul>';"
+        " document.createElement('span');",
+        "js",
+    )
+
+    for tag in ("ul", "li", "span"):
+        assert index.lookup_tag(tag)[0].confidence is Confidence.LOW
+
+    assert index.lookup_id("row")
+    assert not index.lookup_tag("table")

@@ -6,7 +6,6 @@ from iksha.config.loader import load_config
 from iksha.domain.project import Project
 from iksha.domain.reference import ReferenceKind
 from iksha.inventory.project_inventory import ProjectInventory
-from iksha.parsing.defaults import register_default_parsers
 from iksha.parsing.php import PHPParser
 from iksha.parsing.registry import ParserRegistry
 from iksha.source.loader import SourceLoader
@@ -1499,3 +1498,57 @@ def test_pipeline_case_insensitive_config_resolves_include_case(
         result.reachability.state_for(header)
         is ReachabilityState.REACHABLE
     )
+
+
+
+def test_pipeline_php_string_markup_does_not_leak_into_dom(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<?php echo '<ul><li>a</li></ul>'; $a->b; ?>\n<p>x</p>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "li { color: red; }\nul li { color: blue; }\nh1 { color: green; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+    assert css_file is not None
+
+    states = {
+        usage.selector: usage.state
+        for usage in result.selector_usage.usages_for(css_file)
+    }
+
+    # Tags written in a PHP string are weak evidence, never "dead".
+    assert states["li"] is UsageState.POSSIBLY_USED
+    assert states["ul li"] is UsageState.POSSIBLY_USED
+    # Nothing anywhere mentions h1.
+    assert states["h1"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_wordpress_body_class_is_dynamic(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<body <?php body_class(); ?>><p>x</p></body>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".home { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+    assert css_file is not None
+
+    usage = result.selector_usage.usages_for(css_file)[0]
+
+    assert usage.state is not UsageState.STATICALLY_UNUSED

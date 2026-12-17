@@ -184,12 +184,30 @@ def mask_outside_blocks(text: str, tag: str) -> str | None:
     return "".join(pieces)
 
 
+_TAG_IN_MARKUP = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)")
+_ID_ATTRIBUTE = re.compile(
+    r"""\bid\s*=\s*\\?["']([^"'\\\s]+)"""
+)
+_CREATE_ELEMENT = re.compile(
+    r"createElement(?:NS)?\s*\(\s*(?:[^,()]+,\s*)?$"
+)
+_TAG_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+
+
 class StringTokenIndex:
-    """Class-like words found inside string literals, by file."""
+    """
+    Class, tag and ID words found inside string literals.
+
+    Strings are weak evidence. A class word ("card active"), a tag in
+    markup ("<li>", createElement("li")) or an ID (id="app") can only
+    make a selector POSSIBLY_USED, never DEFINITELY_USED.
+    """
 
     def __init__(self) -> None:
         self._by_token: dict[str, list[Observation]] = {}
-        self._seen: set[tuple[File, str]] = set()
+        self._tags: dict[str, list[Observation]] = {}
+        self._ids: dict[str, list[Observation]] = {}
+        self._seen: set[tuple[File, str, str]] = set()
 
     def add_text(
         self,
@@ -199,7 +217,39 @@ class StringTokenIndex:
         locate: Locator | None = None,
         base_offset: int = 0,
     ) -> None:
-        """Index every class-like word in the text's string literals."""
+        """Index every class, tag and ID word in string literals."""
+
+        def record(
+            bucket_map: dict[str, list[Observation]],
+            kind: ReferenceKind,
+            token: str,
+            offset: int,
+        ) -> None:
+            key = (source, kind.value, token)
+
+            if key in self._seen:
+                return
+
+            self._seen.add(key)
+
+            bucket = bucket_map.setdefault(token, [])
+
+            if len(bucket) >= MAX_SAMPLES_PER_TOKEN:
+                return
+
+            bucket.append(
+                Observation(
+                    source=source,
+                    kind=kind,
+                    value=token,
+                    location=(
+                        locate(base_offset + offset)
+                        if locate is not None
+                        else None
+                    ),
+                    confidence=Confidence.LOW,
+                )
+            )
 
         for content, offset in iter_string_literals(text, language):
             candidates = content.split()
@@ -209,41 +259,57 @@ class StringTokenIndex:
 
             for token in candidates:
                 if (
-                    len(token) > MAX_TOKEN_LENGTH
-                    or not _CLASS_TOKEN.fullmatch(token)
+                    len(token) <= MAX_TOKEN_LENGTH
+                    and _CLASS_TOKEN.fullmatch(token)
                 ):
-                    continue
-
-                key = (source, token)
-
-                if key in self._seen:
-                    continue
-
-                self._seen.add(key)
-
-                bucket = self._by_token.setdefault(token, [])
-
-                if len(bucket) >= MAX_SAMPLES_PER_TOKEN:
-                    continue
-
-                bucket.append(
-                    Observation(
-                        source=source,
-                        kind=ReferenceKind.CLASS,
-                        value=token,
-                        location=(
-                            locate(base_offset + offset)
-                            if locate is not None
-                            else None
-                        ),
-                        confidence=Confidence.LOW,
+                    record(
+                        self._by_token,
+                        ReferenceKind.CLASS,
+                        token,
+                        offset,
                     )
+
+            for match in _TAG_IN_MARKUP.finditer(content):
+                record(
+                    self._tags,
+                    ReferenceKind.DOM_SELECTOR,
+                    match.group(1).lower(),
+                    offset,
+                )
+
+            for match in _ID_ATTRIBUTE.finditer(content):
+                token = match.group(1)
+
+                if len(token) <= MAX_TOKEN_LENGTH:
+                    record(self._ids, ReferenceKind.ID, token, offset)
+
+            if (
+                _TAG_NAME.fullmatch(content)
+                and _CREATE_ELEMENT.search(
+                    text[max(0, offset - 60):offset - 1]
+                )
+            ):
+                record(
+                    self._tags,
+                    ReferenceKind.DOM_SELECTOR,
+                    content.lower(),
+                    offset,
                 )
 
     def lookup(self, token: str) -> tuple[Observation, ...]:
-        """Return sample LOW-confidence observations for a token."""
+        """Return sample LOW-confidence class observations for a token."""
 
         return tuple(self._by_token.get(token, ()))
 
+    def lookup_tag(self, tag: str) -> tuple[Observation, ...]:
+        """Return sample observations of a tag created in a string."""
+
+        return tuple(self._tags.get(tag.lower(), ()))
+
+    def lookup_id(self, token: str) -> tuple[Observation, ...]:
+        """Return sample observations of an ID written in a string."""
+
+        return tuple(self._ids.get(token, ()))
+
     def __len__(self) -> int:
-        return len(self._by_token)
+        return len(self._by_token) + len(self._tags) + len(self._ids)
