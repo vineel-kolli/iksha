@@ -141,5 +141,5 @@ def test_resolver_preserves_authoritative_file(
 
     assert result.target is target
     assert result.target is resolver._files[
-        target.path
+        resolver._identity(target.path)
     ]

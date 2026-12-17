@@ -10,6 +10,7 @@ from pathlib import Path
 from iksha.dependency.result import ResolutionResult
 from iksha.domain.file import File
 from iksha.domain.identity import (
+    file_identity_key,
     is_external_reference,
     normalize_reference_path,
 )
@@ -36,9 +37,13 @@ class CSSDependencyResolver:
     def __init__(
         self,
         project: Project,
+        *,
+        case_sensitive: bool = True,
     ) -> None:
         self.project = project
-        self._files: dict[Path, File] = {}
+        self.case_sensitive = case_sensitive
+        self._files: dict[str, File] = {}
+        
 
     def handles(
         self,
@@ -84,11 +89,7 @@ class CSSDependencyResolver:
 
         for file in files:
             try:
-                canonical = (
-                    file.path
-                    .expanduser()
-                    .resolve()
-                )
+                key = self._identity(file.path)
             except (
                 OSError,
                 RuntimeError,
@@ -96,7 +97,7 @@ class CSSDependencyResolver:
             ):
                 continue
 
-            self._files[canonical] = file
+            self._files[key] = file
 
     def resolve(
         self,
@@ -202,13 +203,22 @@ class CSSDependencyResolver:
 
         return self._get_css_target(path)
 
+    
+    def _identity(self, path: Path) -> str:
+        """Return the case-aware identity key for a path."""
+
+        return file_identity_key(
+            path,
+            case_sensitive=self.case_sensitive,
+        )
+    
     def _get_css_target(
         self,
         path: Path,
     ) -> File | None:
         """Return the authoritative CSS File for a canonical path."""
 
-        indexed = self._files.get(path)
+        indexed = self._files.get(self._identity(path))
 
         if indexed is not None:
             return self._css_target(indexed)
@@ -219,7 +229,7 @@ class CSSDependencyResolver:
             return self._css_target(project_file)
 
         return None
-
+    
     @staticmethod
     def _css_target(
         file: File,

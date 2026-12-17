@@ -11,7 +11,7 @@ from iksha.parsing.defaults import register_default_parsers
 from iksha.parsing.registry import ParserRegistry
 from iksha.parsing.result import Diagnostic
 from iksha.source.loader import SourceLoader
-
+from iksha.config.model import CaseSensitivity, Config
 
 def create_analysis_pipeline(
     project: Project,
@@ -50,6 +50,10 @@ def create_analysis_pipeline(
 
     resolver_registry = register_default_resolvers(
         project,
+        case_sensitive=(
+            config.effective_case_sensitivity
+            is not CaseSensitivity.INSENSITIVE
+        ),
     )
 
     return AnalysisPipeline(

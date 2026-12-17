@@ -1470,3 +1470,32 @@ def test_pipeline_inline_style_import_is_a_dependency(
 
     assert len(imports) == 1
     assert imports[0].resolved
+
+
+def test_pipeline_case_insensitive_config_resolves_include_case(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "iksha.config.json").write_text(
+        '{"caseSensitivity": "insensitive",'
+        ' "entryPoints": ["index.php"]}',
+        encoding="utf-8",
+    )
+    (tmp_path / "index.php").write_text(
+        "<?php include 'Header.php'; ?>",
+        encoding="utf-8",
+    )
+    (tmp_path / "header.php").write_text(
+        "<p>header</p>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = create_analysis_pipeline(project).run()
+
+    header = project.get_by_relative_path("header.php")
+
+    assert header is not None
+    assert (
+        result.reachability.state_for(header)
+        is ReachabilityState.REACHABLE
+    )
