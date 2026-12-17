@@ -100,7 +100,7 @@ class ReferenceExtractor:
         dynamic = looks_dynamic(raw) or (
             observation.confidence is Confidence.UNKNOWN
             and resolution.target is None
-            
+
         )
 
         if resolution.target is not None:

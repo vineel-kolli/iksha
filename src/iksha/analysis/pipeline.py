@@ -400,7 +400,7 @@ class AnalysisPipeline:
         incomplete_files: set[File],
         dynamic_evidence: DynamicEvidence,
         string_tokens: StringTokenIndex,
-        inline_selectors: dict[File, list[Observation]] 
+        inline_selectors: dict[File, list[Observation]]
     ) -> SelectorUsageResult:
         """Correlate CSS selector observations with usage evidence."""
 

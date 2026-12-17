@@ -43,7 +43,7 @@ class CSSDependencyResolver:
         self.project = project
         self.case_sensitive = case_sensitive
         self._files: dict[str, File] = {}
-        
+
 
     def handles(
         self,
@@ -203,7 +203,7 @@ class CSSDependencyResolver:
 
         return self._get_css_target(path)
 
-    
+
     def _identity(self, path: Path) -> str:
         """Return the case-aware identity key for a path."""
 
@@ -211,7 +211,7 @@ class CSSDependencyResolver:
             path,
             case_sensitive=self.case_sensitive,
         )
-    
+
     def _get_css_target(
         self,
         path: Path,
@@ -229,7 +229,7 @@ class CSSDependencyResolver:
             return self._css_target(project_file)
 
         return None
-    
+
     @staticmethod
     def _css_target(
         file: File,

@@ -4,14 +4,14 @@ Factories for constructing the IKSHA analysis engine.
 
 from iksha.analysis.pipeline import AnalysisPipeline
 from iksha.config.loader import load_config
-from iksha.config.model import Config
+from iksha.config.model import CaseSensitivity, Config
 from iksha.dependency.defaults import register_default_resolvers
 from iksha.domain.project import Project
 from iksha.parsing.defaults import register_default_parsers
 from iksha.parsing.registry import ParserRegistry
 from iksha.parsing.result import Diagnostic
 from iksha.source.loader import SourceLoader
-from iksha.config.model import CaseSensitivity, Config
+
 
 def create_analysis_pipeline(
     project: Project,

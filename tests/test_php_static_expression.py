@@ -1,6 +1,4 @@
-﻿from pathlib import Path
-
-import pytest
+﻿
 
 from iksha.php.static_expression import (
     PHPStaticExpressionResolver,
