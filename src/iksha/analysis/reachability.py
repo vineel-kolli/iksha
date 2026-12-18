@@ -60,12 +60,17 @@ class ReachabilityAnalyzer:
         entry_points: tuple[File, ...],
         files: list[File],
         references: list[Reference] | None = None,
+        entry_points_guessed: bool = False,
     ) -> ReachabilityResult:
         """
         Classify every supplied project file.
 
         When no entry points are known, reachability cannot be established,
         so every file receives UNKNOWN rather than UNREACHABLE.
+
+        When the entry points were only guessed, a file that no guessed
+        entry point reaches is UNKNOWN, never UNREACHABLE: another page
+        may be opened directly by URL.
         """
 
         sorted_files = self._sorted_files(files)
@@ -91,6 +96,12 @@ class ReachabilityAnalyzer:
             references or [],
         )
 
+        unproven = (
+            ReachabilityState.UNKNOWN
+            if entry_points_guessed
+            else ReachabilityState.UNREACHABLE
+        )
+
         classifications = [
             FileReachability(
                 file=file,
@@ -100,7 +111,7 @@ class ReachabilityAnalyzer:
                     else (
                         ReachabilityState.POTENTIALLY_REACHABLE
                         if file in potentially_reachable
-                        else ReachabilityState.UNREACHABLE
+                        else unproven
                     )
                 ),
             )
@@ -109,6 +120,7 @@ class ReachabilityAnalyzer:
 
         return ReachabilityResult(
             entry_points=entry_points,
+            entry_points_guessed=entry_points_guessed,
             files=classifications,
         )
 
@@ -205,7 +217,8 @@ class ReachabilityAnalyzer:
         candidate: File,
     ) -> bool:
         """Return whether an unresolved reference could load a file."""
-
+        if reference.candidates and candidate not in reference.candidates:
+            return False
         kind = reference.kind
         file_type = candidate.file_type
 

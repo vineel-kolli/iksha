@@ -297,11 +297,35 @@ class AnalysisPipeline:
             result.string_tokens,
             result.inline_selectors,
         )
-        entry_points = EntryPointResolver(
-            self.project,
-        ).resolve(
-            self.config.entry_points,
-        )
+        resolver = EntryPointResolver(self.project)
+        entry_points = resolver.resolve(self.config.entry_points)
+        entry_points_guessed = False
+
+        if not entry_points:
+            entry_points = resolver.guess()
+            entry_points_guessed = bool(entry_points)
+
+            if entry_points_guessed:
+                names = ", ".join(
+                    file.relative_path for file in entry_points
+                )
+                reason = (
+                    "None of the configured entry points were found"
+                    if self.config.entry_points
+                    else "No entry points are configured"
+                )
+
+                result.diagnostics.append(
+                    Diagnostic(
+                        message=(
+                            f"{reason}; guessed {names}. Files they do "
+                            "not reach are reported UNKNOWN, not "
+                            "UNREACHABLE. Set \"entryPoints\" in the "
+                            "config to choose the real entry points."
+                        ),
+                        severity="warning",
+                    )
+                )
 
         result.reachability = ReachabilityAnalyzer(
             result.graph,
@@ -309,6 +333,7 @@ class AnalysisPipeline:
             entry_points=entry_points,
             files=list(self.project.files.values()),
             references=result.references,
+            entry_points_guessed=entry_points_guessed,
         )
 
         return result

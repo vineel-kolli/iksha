@@ -4,7 +4,7 @@ from iksha.analysis.factory import create_analysis_pipeline
 from iksha.analysis.pipeline import AnalysisPipeline
 from iksha.config.loader import load_config
 from iksha.domain.project import Project
-from iksha.domain.reference import ReferenceKind
+from iksha.domain.reference import ReferenceKind, ResolutionStatus
 from iksha.inventory.project_inventory import ProjectInventory
 from iksha.parsing.php import PHPParser
 from iksha.parsing.registry import ParserRegistry
@@ -227,7 +227,12 @@ def test_pipeline_ignores_unsupported_file_types(
 
     assert len(result.references) == 1
     assert len(result.graph.edges()) == 1
-    assert result.diagnostics == []
+        # The only allowed diagnostic is the guessed-entry-point warning.
+    assert [
+        diagnostic
+        for diagnostic in result.diagnostics
+        if "guessed" not in diagnostic.message
+    ] == []
 
 
 def test_pipeline_is_repeatable(
@@ -276,7 +281,12 @@ def test_pipeline_records_resolved_config(
 
     assert result.config == loaded.config
     assert result.config.max_file_size_mb == 7
-    assert result.diagnostics == []
+        # The only allowed diagnostic is the guessed-entry-point warning.
+    assert [
+        diagnostic
+        for diagnostic in result.diagnostics
+        if "guessed" not in diagnostic.message
+    ] == []
 
 
 def test_pipeline_keeps_html_observations_without_php_unresolved(
@@ -494,7 +504,7 @@ def test_pipeline_marks_php_candidates_potentially_reachable_for_dynamic_include
 
     assert list(result.graph.edges()) == []
 
-def test_pipeline_keeps_reachability_unknown_without_entry_points(
+def test_pipeline_guesses_entry_points_and_never_proves_unreachable(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "index.php").write_text(
@@ -518,12 +528,28 @@ def test_pipeline_keeps_reachability_unknown_without_entry_points(
     result = pipeline.run()
 
     assert result.reachability is not None
-    assert result.reachability.entry_points == ()
+    assert result.reachability.entry_points_guessed is True
 
-    for file in project.files.values():
-        assert result.reachability.state_for(
-            file,
-        ) is ReachabilityState.UNKNOWN
+    index_file = project.get_by_relative_path("index.php")
+    css_file = project.get_by_relative_path("style.css")
+
+    assert index_file is not None
+    assert css_file is not None
+
+    assert result.reachability.entry_points == (index_file,)
+    assert result.reachability.state_for(
+        index_file,
+    ) is ReachabilityState.REACHABLE
+
+    # Not reached from the guessed entry point, but never "dead".
+    assert result.reachability.state_for(
+        css_file,
+    ) is ReachabilityState.UNKNOWN
+
+    assert any(
+        "guessed index.php" in diagnostic.message
+        for diagnostic in result.diagnostics
+    )
 
 def test_pipeline_correlates_css_selector_with_html_class_usage(
     tmp_path: Path,
@@ -1552,3 +1578,221 @@ def test_pipeline_wordpress_body_class_is_dynamic(
     usage = result.selector_usage.usages_for(css_file)[0]
 
     assert usage.state is not UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_without_any_index_keeps_everything_unknown(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "about.php").write_text(
+        "<?php echo 1; ?>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = create_analysis_pipeline(project).run()
+
+    assert result.reachability is not None
+    assert result.reachability.entry_points == ()
+    assert result.reachability.entry_points_guessed is False
+
+    for file in project.files.values():
+        assert result.reachability.state_for(
+            file,
+        ) is ReachabilityState.UNKNOWN
+
+
+
+def test_pipeline_does_not_resolve_reference_that_leaves_project(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<link rel="stylesheet" href="../site.css">',
+        encoding="utf-8",
+    )
+    (tmp_path / "site.css").write_text("a{}", encoding="utf-8")
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    reference = next(
+        item
+        for item in result.references
+        if item.kind is ReferenceKind.STYLESHEET
+    )
+
+    assert reference.status is ResolutionStatus.UNRESOLVED
+    assert reference.target is None
+
+
+def test_pipeline_still_resolves_parent_relative_reference(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "css").mkdir()
+    (tmp_path / "pages" / "b.html").write_text(
+        '<link rel="stylesheet" href="../css/base.css?v=2">',
+        encoding="utf-8",
+    )
+    (tmp_path / "css" / "base.css").write_text(
+        "a{}",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    reference = next(
+        item
+        for item in result.references
+        if item.kind is ReferenceKind.STYLESHEET
+    )
+
+    assert reference.status is ResolutionStatus.RESOLVED
+    assert reference.target is project.get_by_relative_path(
+        "css/base.css"
+    )
+
+
+def test_pipeline_unique_filename_elsewhere_is_only_a_guess(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "static").mkdir()
+    (tmp_path / "pages" / "p.html").write_text(
+        '<script src="app.js"></script>',
+        encoding="utf-8",
+    )
+    (tmp_path / "static" / "app.js").write_text("x", encoding="utf-8")
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    reference = next(
+        item
+        for item in result.references
+        if item.kind is ReferenceKind.SCRIPT
+    )
+    app_js = project.get_by_relative_path("static/app.js")
+
+    assert reference.status is ResolutionStatus.AMBIGUOUS
+    assert reference.target is None
+    assert reference.candidates == (app_js,)
+
+
+def test_pipeline_php_include_of_url_is_external(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        '<?php include "http://example.com/x.php"; ?>',
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    reference = next(
+        item
+        for item in result.references
+        if item.kind is ReferenceKind.INCLUDE
+    )
+
+    assert reference.status is ResolutionStatus.EXTERNAL
+
+
+def _php_project(tmp_path: Path, files: dict[str, str]) -> Project:
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    return ProjectInventory(tmp_path).scan()
+
+
+def test_pipeline_php_include_found_only_from_root_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    project = _php_project(
+        tmp_path,
+        {
+            "index.php": '<?php include "admin/page.php"; ?>',
+            "admin/page.php": '<?php include "includes/db.php"; ?>',
+            "includes/db.php": "<?php echo 1; ?>",
+        },
+    )
+
+    result = create_analysis_pipeline(project).run()
+
+    page = project.get_by_relative_path("admin/page.php")
+    db = project.get_by_relative_path("includes/db.php")
+
+    reference = next(
+        item
+        for item in result.references
+        if item.source is page and item.kind is ReferenceKind.INCLUDE
+    )
+
+    assert reference.status is ResolutionStatus.AMBIGUOUS
+    assert reference.target is None
+    assert reference.candidates == (db,)
+
+    # Never reported dead: the include may load it from the root.
+    assert result.reachability.state_for(db) in {
+        ReachabilityState.REACHABLE,
+        ReachabilityState.POTENTIALLY_REACHABLE,
+    }
+
+
+def test_pipeline_php_include_in_two_places_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    project = _php_project(
+        tmp_path,
+        {
+            "index.php": '<?php include "pages/a.php"; ?>',
+            "pages/a.php": '<?php include "lib/util.php"; ?>',
+            "pages/lib/util.php": "<?php echo 1; ?>",
+            "lib/util.php": "<?php echo 2; ?>",
+        },
+    )
+
+    result = create_analysis_pipeline(project).run()
+
+    page = project.get_by_relative_path("pages/a.php")
+    near = project.get_by_relative_path("pages/lib/util.php")
+    root = project.get_by_relative_path("lib/util.php")
+
+    reference = next(
+        item
+        for item in result.references
+        if item.source is page and item.kind is ReferenceKind.INCLUDE
+    )
+
+    assert reference.status is ResolutionStatus.AMBIGUOUS
+    assert set(reference.candidates) == {near, root}
+
+
+def test_pipeline_php_include_next_to_file_stays_resolved(
+    tmp_path: Path,
+) -> None:
+    project = _php_project(
+        tmp_path,
+        {
+            "index.php": '<?php include "pages/a.php"; ?>',
+            "pages/a.php": '<?php include "util.php"; ?>',
+            "pages/util.php": "<?php echo 1; ?>",
+        },
+    )
+
+    result = create_analysis_pipeline(project).run()
+
+    page = project.get_by_relative_path("pages/a.php")
+    util = project.get_by_relative_path("pages/util.php")
+
+    reference = next(
+        item
+        for item in result.references
+        if item.source is page and item.kind is ReferenceKind.INCLUDE
+    )
+
+    assert reference.status is ResolutionStatus.RESOLVED
+    assert reference.target is util

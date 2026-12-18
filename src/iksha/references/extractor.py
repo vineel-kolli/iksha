@@ -6,6 +6,7 @@ strategy, and (when possible) an authoritative project File target.
 """
 
 from pathlib import Path
+from urllib.parse import unquote
 
 from iksha.dependency.registry import ResolverRegistry
 from iksha.domain.confidence import ConfidenceScore
@@ -90,11 +91,21 @@ class ReferenceExtractor:
         self,
         observation: Observation,
     ) -> Reference:
+        raw = observation.value
+
+        if is_external_reference(raw):
+            return self._reference(
+                observation,
+                raw=raw,
+                normalized=None,
+                strategy=ResolutionStrategy.URL,
+                status=ResolutionStatus.EXTERNAL,
+            )
+
         resolution = self.resolver_registry.resolve(
             observation
         )
 
-        raw = observation.value
         normalized = normalize_reference_path(raw)
 
         dynamic = looks_dynamic(raw) or (
@@ -112,7 +123,15 @@ class ReferenceExtractor:
                 strategy=ResolutionStrategy.SOURCE_RELATIVE,
                 status=ResolutionStatus.RESOLVED,
             )
-
+        if resolution.candidates:
+            return self._reference(
+                observation,
+                raw=raw,
+                normalized=normalized or raw,
+                strategy=ResolutionStrategy.UNKNOWN,
+                status=ResolutionStatus.AMBIGUOUS,
+                candidates=resolution.candidates,
+            )
         if dynamic:
             return self._reference(
                 observation,
@@ -240,12 +259,19 @@ class ReferenceExtractor:
         source = observation.source
         used_strategy = strategy
 
+        climbs_out = (
+            not raw.strip().replace("\\", "/").startswith("/")
+            and _climbs_above_start(raw)
+        )
+
         source_hit = self._source_relative_target(
             source,
-            normalized,
+            _source_path_text(raw) or normalized,
         )
-        project_hit = self._project_relative_target(
-            normalized
+        project_hit = (
+            None
+            if climbs_out
+            else self._project_relative_target(normalized)
         )
         absolute_hit = self._absolute_target(
             normalized
@@ -309,7 +335,7 @@ class ReferenceExtractor:
                 status=ResolutionStatus.RESOLVED,
             )
 
-        if "/" not in normalized:
+        if "/" not in normalized and not climbs_out:
             named = list(
                 self.project.files_named(
                     Path(normalized).name
@@ -327,13 +353,15 @@ class ReferenceExtractor:
                 )
 
             if len(named) == 1:
+                # Same filename elsewhere in the project is only a
+                # guess, not a proven target.
                 return self._reference(
                     observation,
                     raw=raw,
                     normalized=normalized,
-                    target=named[0],
                     strategy=ResolutionStrategy.UNKNOWN,
-                    status=ResolutionStatus.RESOLVED,
+                    status=ResolutionStatus.AMBIGUOUS,
+                    candidates=tuple(named),
                 )
 
         return self._reference(
@@ -471,3 +499,48 @@ def _is_absolute_path(
         return True
 
     return Path(value).is_absolute()
+
+
+def _climbs_above_start(raw: str) -> bool:
+    """
+    Return whether a relative path goes above the directory it starts in.
+
+    "../x.css" does, "a/../x.css" does not. normalize_reference_path
+    drops such leading ".." segments, so the project-root fallbacks
+    must not be used for these paths.
+    """
+
+    value = raw.strip().replace("\\", "/")
+    value = value.split("#", 1)[0].split("?", 1)[0]
+
+    depth = 0
+
+    for part in value.split("/"):
+        if part in ("", "."):
+            continue
+
+        if part == "..":
+            if depth == 0:
+                return True
+
+            depth -= 1
+            continue
+
+        depth += 1
+
+    return False
+
+
+def _source_path_text(raw: str) -> str:
+    """
+    Return the reference path with ".." segments kept.
+
+    normalize_reference_path collapses "../x.css" to "x.css", which is
+    wrong for a lookup next to the source file. This only strips the
+    query string and fragment and decodes percent-escapes.
+    """
+
+    value = raw.strip().replace("\\", "/")
+    value = value.split("#", 1)[0].split("?", 1)[0]
+
+    return unquote(value)

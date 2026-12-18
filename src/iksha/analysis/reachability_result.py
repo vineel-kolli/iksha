@@ -21,6 +21,7 @@ class ReachabilityResult:
     """Complete reachability result for one analysis."""
 
     entry_points: tuple[File, ...] = ()
+    entry_points_guessed: bool = False
     files: list[FileReachability] = field(
         default_factory=list,
     )

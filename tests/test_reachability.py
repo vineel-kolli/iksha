@@ -300,3 +300,22 @@ def test_dynamic_references_do_not_change_unknown_without_entry_points() -> None
 
     assert result.state_for(entry) is ReachabilityState.UNKNOWN
     assert result.state_for(template) is ReachabilityState.UNKNOWN
+
+
+
+def test_guessed_entry_points_never_prove_unreachable() -> None:
+    entry = make_file("index.php")
+    other = make_file("admin.php")
+
+    result = ReachabilityAnalyzer(
+        DependencyGraph(),
+    ).analyze(
+        entry_points=(entry,),
+        files=[entry, other],
+        entry_points_guessed=True,
+    )
+
+    assert result.entry_points_guessed is True
+    assert result.state_for(entry) is ReachabilityState.REACHABLE
+    assert result.state_for(other) is ReachabilityState.UNKNOWN
+    assert result.unreachable_files == ()
