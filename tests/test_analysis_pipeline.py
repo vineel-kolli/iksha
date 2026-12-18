@@ -227,7 +227,12 @@ def test_pipeline_ignores_unsupported_file_types(
 
     assert len(result.references) == 1
     assert len(result.graph.edges()) == 1
-    assert result.diagnostics == []
+        # The only allowed diagnostic is the guessed-entry-point warning.
+    assert [
+        diagnostic
+        for diagnostic in result.diagnostics
+        if "guessed" not in diagnostic.message
+    ] == []
 
 
 def test_pipeline_is_repeatable(
@@ -276,7 +281,12 @@ def test_pipeline_records_resolved_config(
 
     assert result.config == loaded.config
     assert result.config.max_file_size_mb == 7
-    assert result.diagnostics == []
+        # The only allowed diagnostic is the guessed-entry-point warning.
+    assert [
+        diagnostic
+        for diagnostic in result.diagnostics
+        if "guessed" not in diagnostic.message
+    ] == []
 
 
 def test_pipeline_keeps_html_observations_without_php_unresolved(
@@ -494,7 +504,7 @@ def test_pipeline_marks_php_candidates_potentially_reachable_for_dynamic_include
 
     assert list(result.graph.edges()) == []
 
-def test_pipeline_keeps_reachability_unknown_without_entry_points(
+def test_pipeline_guesses_entry_points_and_never_proves_unreachable(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "index.php").write_text(
@@ -518,12 +528,28 @@ def test_pipeline_keeps_reachability_unknown_without_entry_points(
     result = pipeline.run()
 
     assert result.reachability is not None
-    assert result.reachability.entry_points == ()
+    assert result.reachability.entry_points_guessed is True
 
-    for file in project.files.values():
-        assert result.reachability.state_for(
-            file,
-        ) is ReachabilityState.UNKNOWN
+    index_file = project.get_by_relative_path("index.php")
+    css_file = project.get_by_relative_path("style.css")
+
+    assert index_file is not None
+    assert css_file is not None
+
+    assert result.reachability.entry_points == (index_file,)
+    assert result.reachability.state_for(
+        index_file,
+    ) is ReachabilityState.REACHABLE
+
+    # Not reached from the guessed entry point, but never "dead".
+    assert result.reachability.state_for(
+        css_file,
+    ) is ReachabilityState.UNKNOWN
+
+    assert any(
+        "guessed index.php" in diagnostic.message
+        for diagnostic in result.diagnostics
+    )
 
 def test_pipeline_correlates_css_selector_with_html_class_usage(
     tmp_path: Path,
@@ -1552,3 +1578,24 @@ def test_pipeline_wordpress_body_class_is_dynamic(
     usage = result.selector_usage.usages_for(css_file)[0]
 
     assert usage.state is not UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_without_any_index_keeps_everything_unknown(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "about.php").write_text(
+        "<?php echo 1; ?>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = create_analysis_pipeline(project).run()
+
+    assert result.reachability is not None
+    assert result.reachability.entry_points == ()
+    assert result.reachability.entry_points_guessed is False
+
+    for file in project.files.values():
+        assert result.reachability.state_for(
+            file,
+        ) is ReachabilityState.UNKNOWN

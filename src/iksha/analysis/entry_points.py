@@ -5,13 +5,14 @@ Entry-point resolution for IKSHA.
 from iksha.domain.file import File
 from iksha.domain.project import Project
 
-
+GUESSED_ENTRY_POINTS = ("index.php", "index.html")
 class EntryPointResolver:
     """
     Resolve configured project entry points to authoritative File objects.
 
-    Entry-point discovery is configuration-driven. This resolver does not
-    guess additional roots from filenames or project structure.
+    Entry-point discovery is configuration-driven. resolve() never
+    guesses. guess() is a separate, explicit fallback for projects with
+    no usable configuration.
     """
 
     def __init__(
@@ -52,7 +53,15 @@ class EntryPointResolver:
             resolved.append(file)
 
         return tuple(resolved)
+    def guess(self) -> tuple[File, ...]:
+        """
+        Guess entry points when none are configured.
 
+        Only index.php and index.html at the project root are tried.
+        The caller must report the result as guessed.
+        """
+
+        return self.resolve(GUESSED_ENTRY_POINTS)
     @staticmethod
     def _normalize(
         value: str,

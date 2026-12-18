@@ -170,3 +170,33 @@ def test_returns_empty_tuple_when_no_entry_points_are_configured(
     )
 
     assert resolver.resolve(()) == ()
+
+
+
+def test_guess_finds_root_index_files(
+    tmp_path: Path,
+) -> None:
+    project = create_project(
+        tmp_path,
+    )
+
+    guessed = EntryPointResolver(
+        project,
+    ).guess()
+
+    assert [file.relative_path for file in guessed] == ["index.php"]
+
+
+def test_guess_returns_empty_when_no_index_exists(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "about.php").write_text(
+        "<?php echo 1; ?>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(
+        tmp_path,
+    ).scan()
+
+    assert EntryPointResolver(project).guess() == ()
