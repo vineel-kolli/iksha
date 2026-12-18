@@ -138,7 +138,7 @@ class PHPStaticExpressionResolver:
     def _is_quoted_string(
         value: str,
     ) -> bool:
-        """Return whether value is one complete quoted string."""
+        """Return whether value is exactly one complete quoted string."""
 
         if len(value) < 2:
             return False
@@ -148,8 +148,46 @@ class PHPStaticExpressionResolver:
         if quote not in {"'", '"'}:
             return False
 
-        return value[-1] == quote
+        i = 1
 
+        while i < len(value):
+            character = value[i]
+
+            if character == "\\":
+                i += 2
+                continue
+
+            if character == quote:
+                return i == len(value) - 1
+
+            i += 1
+
+        return False
+        """Return whether value is exactly one complete quoted string."""
+
+        if len(value) < 2:
+            return False
+
+        quote = value[0]
+
+        if quote not in {"'", '"'}:
+            return False
+
+        i = 1
+
+        while i < len(value):
+            character = value[i]
+
+            if character == "\\":
+                i += 2
+                continue
+
+            if character == quote:
+                return i == len(value) - 1
+
+            i += 1
+
+        return False
     @staticmethod
     def _decode_string(
         value: str,
@@ -229,11 +267,7 @@ class PHPStaticExpressionResolver:
 
             suffix = value[len(prefix):].strip()
 
-            if (
-                len(suffix) >= 2
-                and suffix[0] in {"'", '"'}
-                and suffix[-1] == suffix[0]
-            ):
+            if PHPStaticExpressionResolver._is_quoted_string(suffix):
                 return True
 
         return False

@@ -12,8 +12,7 @@ from iksha.domain.file import File
 from iksha.domain.reference import ReferenceKind
 from iksha.parsing.result import Observation
 from iksha.php.static_path import PHPStaticPathEvaluator
-
-
+from iksha.domain.identity import file_identity_key
 
 class PHPDependencyResolver:
     """
@@ -32,10 +31,13 @@ class PHPDependencyResolver:
     def __init__(
         self,
         root: str | Path,
+        *,
+        case_sensitive: bool = True,
     ) -> None:
         self.root = Path(root).expanduser().resolve()
+        self.case_sensitive = case_sensitive
 
-        self._files: dict[Path, File] = {}
+        self._files: dict[str, File] = {}
 
         self._static_path_evaluator = (
             PHPStaticPathEvaluator()
@@ -65,13 +67,7 @@ class PHPDependencyResolver:
         self._files.clear()
 
         for file in files:
-            canonical = (
-                file.path
-                .expanduser()
-                .resolve()
-            )
-
-            self._files[canonical] = file
+             self._files[self._identity(file.path)] = file
 
     def resolve(
         self,
@@ -221,7 +217,7 @@ class PHPDependencyResolver:
         """
 
         indexed = self._files.get(
-            target_path
+            self._identity(target_path)
         )
 
         if indexed is not None:
@@ -292,8 +288,24 @@ class PHPDependencyResolver:
 
         try:
             path.relative_to(self.root)
-
+            return True
         except ValueError:
+            pass
+
+        if self.case_sensitive:
             return False
 
-        return True
+        root_key = self._identity(self.root).rstrip("/")
+        path_key = self._identity(path)
+
+        return path_key == root_key or path_key.startswith(
+            root_key + "/"
+        )
+
+    def _identity(self, path: Path) -> str:
+        """Return the case-aware identity key for a path."""
+
+        return file_identity_key(
+            path,
+            case_sensitive=self.case_sensitive,
+        )

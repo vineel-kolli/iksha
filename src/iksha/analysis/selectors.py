@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 
 
 class SelectorKind(str, Enum):
@@ -32,7 +33,7 @@ class ParsedSelector:
     kind: SelectorKind
     value: str | None = None
 
-
+@lru_cache(maxsize=65536)
 def parse_selector(selector: str) -> ParsedSelector:
     """
     Parse a CSS selector conservatively.

@@ -11,6 +11,8 @@ from iksha.domain.project import Project
 def register_default_resolvers(
     project: Project,
     registry: ResolverRegistry | None = None,
+    *,
+    case_sensitive: bool = True,
 ) -> ResolverRegistry:
     """Register the built-in PHP and CSS dependency resolvers."""
 
@@ -20,12 +22,14 @@ def register_default_resolvers(
     registry.add(
         PHPDependencyResolver(
             project.root,
+            case_sensitive=case_sensitive,
         )
     )
 
     registry.add(
         CSSDependencyResolver(
             project,
+            case_sensitive=case_sensitive,
         )
     )
 

@@ -101,3 +101,145 @@ document.querySelector(".yes");
     assert [
         item.value for item in result.observations
     ] == [".yes"]
+
+
+def observed(tmp_path: Path, code: str):
+    file, document = make_js(tmp_path, code)
+    result = JavascriptParser().parse(file, document)
+
+    return [
+        (item.kind, item.value, item.confidence)
+        for item in result.observations
+    ]
+
+
+def test_classname_string_is_split_into_atomic_classes(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'element.className = "hero card";',
+    ) == [
+        (ReferenceKind.CLASS, "hero", Confidence.CERTAIN),
+        (ReferenceKind.CLASS, "card", Confidence.CERTAIN),
+    ]
+
+
+def test_classlist_add_with_several_literals_is_certain(
+    tmp_path: Path,
+):
+    assert observed(
+        tmp_path,
+        'el.classList.add("a", "b");',
+    ) == [
+        (ReferenceKind.CLASS, "a", Confidence.CERTAIN),
+        (ReferenceKind.CLASS, "b", Confidence.CERTAIN),
+    ]
+
+
+def test_concatenated_class_is_dynamic_not_certain(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.classList.add("btn-" + size);',
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+        (ReferenceKind.CLASS, "btn-", Confidence.LOW),
+    ]
+
+
+def test_template_literal_class_is_dynamic(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        "el.classList.add(`btn-${size}`);",
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+        (ReferenceKind.CLASS, "btn-", Confidence.LOW),
+    ]
+
+
+def test_strings_in_nested_calls_are_not_class_names(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.classList.add(helper("x"));',
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+    ]
+
+
+def test_toggle_force_argument_is_not_a_class(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.classList.toggle("open", isOpen);',
+    ) == [
+        (ReferenceKind.CLASS, "open", Confidence.CERTAIN),
+    ]
+
+
+def test_classname_comparison_is_not_an_assignment(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'if (el.className == "x") { go(); }',
+    ) == []
+
+
+def test_classname_append_is_class_evidence(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.className += " active";',
+    ) == [
+        (ReferenceKind.CLASS, "active", Confidence.CERTAIN),
+    ]
+
+
+def test_classname_concatenation_is_dynamic(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.className = "a " + size;',
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+        (ReferenceKind.CLASS, "a", Confidence.LOW),
+    ]
+
+
+def test_multiline_concatenation_is_dynamic(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.className = "a " +\n    size;',
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+        (ReferenceKind.CLASS, "a", Confidence.LOW),
+    ]
+
+
+def test_assignment_without_semicolon_ends_at_newline(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.className = "hero"\nnext();',
+    ) == [
+        (ReferenceKind.CLASS, "hero", Confidence.CERTAIN),
+    ]
+
+
+def test_jsx_class_attribute_is_still_class_evidence(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'const a = <div className="card" id="x"></div>;',
+    ) == [
+        (ReferenceKind.CLASS, "card", Confidence.CERTAIN),
+    ]
+
+
+def test_dynamic_set_attribute_value_is_unknown(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'el.setAttribute("class", cls);',
+    ) == [
+        (ReferenceKind.CLASS, "", Confidence.UNKNOWN),
+    ]
+
+
+def test_dynamic_import_path_is_not_a_certain_fragment(tmp_path: Path):
+    assert observed(
+        tmp_path,
+        'import("./" + name + ".js");',
+    ) == [
+        (ReferenceKind.IMPORT, "", Confidence.UNKNOWN),
+    ]

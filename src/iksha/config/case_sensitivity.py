@@ -18,18 +18,28 @@ def detect_filesystem_case_sensitivity(
     """
     Detect whether the filesystem treats names as case-sensitive.
 
+    The path is probed first; when its own name cannot be case-toggled
+    (no letters), its parents on the same tree are tried before falling
+    back to a temporary directory.
+
     When detection fails, return SENSITIVE so files that differ only
     in case are not silently merged.
     """
 
     if path is not None:
-        detected = _probe_existing(path)
+        try:
+            start = path.expanduser().resolve()
+        except OSError:
+            start = None
 
-        if detected is not None:
-            return detected
+        if start is not None:
+            for candidate in (start, *start.parents):
+                detected = _probe_existing(candidate)
+
+                if detected is not None:
+                    return detected
 
     return _probe_temporary_directory()
-
 
 def resolve_case_sensitivity(
     requested: CaseSensitivity,
@@ -68,7 +78,9 @@ def _probe_existing(path: Path) -> CaseSensitivity | None:
         if not alternate.exists():
             return CaseSensitivity.SENSITIVE
 
-        if alternate.resolve() == resolved:
+        # resolve() does not normalise case on macOS, so compare the
+        # underlying files instead.
+        if alternate.samefile(resolved):
             return CaseSensitivity.INSENSITIVE
 
         return CaseSensitivity.SENSITIVE

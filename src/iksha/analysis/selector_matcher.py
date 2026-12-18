@@ -100,7 +100,7 @@ def _match_complex_selector(
                     child_matches.append(child)
 
         return _unique_elements(child_matches)
-        
+
 
     parts = tuple(
         part

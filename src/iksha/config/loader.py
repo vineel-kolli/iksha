@@ -2,10 +2,13 @@
 Load and merge IKSHA configuration layers.
 """
 
+import math
+import posixpath
+import json
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-import json
 
 from .case_sensitivity import resolve_case_sensitivity
 from .defaults import default_config_data
@@ -228,7 +231,7 @@ def _apply_overlay(
                     severity="warning",
                 )
             )
-        elif value <= 0:
+        elif not math.isfinite(value) or value <= 0:
             diagnostics.append(
                 Diagnostic(
                     message=(
@@ -459,7 +462,7 @@ def _normalize_entry_points(values: list[str]) -> tuple[str, ...]:
     seen: set[str] = set()
 
     for raw in values:
-        path = raw.replace("\\", "/").lstrip("./")
+        path = _normalize_entry_point(raw)
 
         if not path or path in seen:
             continue
@@ -468,3 +471,26 @@ def _normalize_entry_points(values: list[str]) -> tuple[str, ...]:
         normalized.append(path)
 
     return tuple(normalized)
+
+
+def _normalize_entry_point(raw: str) -> str:
+    """
+    Normalize one entry point to a root-relative POSIX path.
+
+    Only a leading "./" or "/" is removed. Names that merely start with
+    a dot (".hidden/index.php") are preserved.
+    """
+
+    path = raw.strip().replace("\\", "/")
+
+    while path.startswith("./"):
+        path = path[2:]
+
+    path = path.lstrip("/")
+
+    if not path:
+        return ""
+
+    path = posixpath.normpath(path)
+
+    return "" if path == "." else path

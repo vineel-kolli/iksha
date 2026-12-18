@@ -14,9 +14,13 @@ from iksha.domain.reference import Confidence, ReferenceKind
 from iksha.domain.source_location import SourceLocation
 from iksha.parsing.html_document import HtmlDocument, HtmlElement
 from iksha.parsing.result import Diagnostic, Observation, ParseResult
-from iksha.parsing.support import failed_source_result, looks_dynamic
+from iksha.parsing.support import (
+    failed_source_result,
+    looks_dynamic,
+    split_class_value,
+)
 from iksha.source.document import SourceDocument
-
+from iksha.parsing.php_mask import DYNAMIC_ATTRIBUTE, mask_php_for_html
 
 class HtmlParser:
     """Extract HTML references, usage evidence, and document structure."""
@@ -43,7 +47,7 @@ class HtmlParser:
         )
 
         try:
-            extractor.feed(document.text)
+            extractor.feed(mask_php_for_html(document.text))
             extractor.close()
         except Exception:
             # Structural parsing is best-effort. The existing parse()
@@ -72,13 +76,13 @@ class HtmlParser:
         )
 
         try:
-            extractor.feed(document.text)
+            extractor.feed(mask_php_for_html(document.text))
             extractor.close()
         except Exception as exc:
             result.diagnostics.append(
                 Diagnostic(
                     message=f"HTML parse error: {exc}",
-                    severity="warning",
+                    severity="error",
                     source=file,
                 )
             )
@@ -149,7 +153,8 @@ class _HtmlExtractor(HTMLParser):
                 attributes,
                 location,
             )
-
+        if DYNAMIC_ATTRIBUTE in attributes:
+            self._handle_unknown_attributes(location)
         self._handle_class(
             attributes,
             location,
@@ -245,6 +250,26 @@ class _HtmlExtractor(HTMLParser):
             )
         )
 
+    def _handle_unknown_attributes(
+        self,
+        location: SourceLocation,
+    ) -> None:
+        """
+        PHP printed attributes straight into the tag, e.g.
+        ``<body <?php body_class(); ?>>``. Any class or ID could appear.
+        """
+
+        for kind in (ReferenceKind.CLASS, ReferenceKind.ID):
+            self._result.observations.append(
+                Observation(
+                    source=self._file,
+                    kind=kind,
+                    value="<?=?>",
+                    location=location,
+                    confidence=Confidence.UNKNOWN,
+                )
+            )
+
     def _handle_class(
         self,
         attributes: dict[str, str],
@@ -260,29 +285,40 @@ class _HtmlExtractor(HTMLParser):
         if not value:
             return
 
-        if looks_dynamic(value):
-            self._result.observations.append(
-                Observation(
-                    source=self._file,
-                    kind=ReferenceKind.CLASS,
-                    value=value,
-                    location=location,
-                    confidence=Confidence.UNKNOWN,
+        for token in split_class_value(value):
+            if token.dynamic:
+                self._result.observations.append(
+                    Observation(
+                        source=self._file,
+                        kind=ReferenceKind.CLASS,
+                        value=token.text,
+                        location=location,
+                        confidence=Confidence.UNKNOWN,
+                    )
                 )
-            )
-            return
 
-        for name in value.split():
+                for fragment in token.fragments:
+                    self._result.observations.append(
+                        Observation(
+                            source=self._file,
+                            kind=ReferenceKind.CLASS,
+                            value=fragment,
+                            location=location,
+                            confidence=Confidence.LOW,
+                        )
+                    )
+
+                continue
+
             self._result.observations.append(
                 Observation(
                     source=self._file,
                     kind=ReferenceKind.CLASS,
-                    value=name,
+                    value=token.text,
                     location=location,
                     confidence=Confidence.CERTAIN,
                 )
             )
-
     def _handle_id(
         self,
         attributes: dict[str, str],

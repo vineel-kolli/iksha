@@ -1,12 +1,11 @@
 """
 Reachability analysis for IKSHA.
 
-Find PHP candidates that may be loaded by reachable dynamic includes.
-
-Conservatively classify PHP candidates when a reachable include is dynamic.
-
-Without a resolvable target, any otherwise-unreachable PHP file may be loaded.
-
+Files are REACHABLE when a static dependency path leads to them from an
+entry point. A reachable DYNAMIC or AMBIGUOUS include, stylesheet,
+script or import may load any compatible file, so those candidates (and
+their static dependencies) are POTENTIALLY_REACHABLE instead of
+UNREACHABLE.
 """
 
 from collections import deque
@@ -24,6 +23,24 @@ from iksha.domain.reference import (
 from iksha.domain.states import ReachabilityState
 from iksha.graph.dependency import DependencyGraph
 
+_JS_TYPES = frozenset({"js", "javascript", "mjs", "jsx"})
+
+_WIDENING_KINDS = frozenset(
+    {
+        ReferenceKind.INCLUDE,
+        ReferenceKind.REQUIRE,
+        ReferenceKind.STYLESHEET,
+        ReferenceKind.SCRIPT,
+        ReferenceKind.IMPORT,
+    }
+)
+
+_WIDENING_STATUSES = frozenset(
+    {
+        ResolutionStatus.DYNAMIC,
+        ResolutionStatus.AMBIGUOUS,
+    }
+)
 
 class ReachabilityAnalyzer:
     """
@@ -127,35 +144,84 @@ class ReachabilityAnalyzer:
         files: list[File],
         references: list[Reference],
     ) -> set[File]:
-        """Find PHP candidates that may be loaded by reachable dynamic includes.
+        """
+        Find files that a dynamic or ambiguous reference may load.
 
-        Conservatively classify PHP candidates when a reachable include is dynamic.
+        A DYNAMIC or AMBIGUOUS include, stylesheet, script or import
+        whose source is reachable (or itself potentially reachable)
+        may load any compatible file. Whatever a potentially reachable
+        file statically depends on is potentially reachable too. The
+        two steps repeat until nothing new is found.
+        """
 
-        Without a resolvable target, any otherwise-unreachable PHP file may be loaded."""
-
-        dynamic_sources = {
-            reference.source
+        widening = [
+            reference
             for reference in references
             if (
-                reference.source in reachable
-                and reference.kind in {
-                    ReferenceKind.INCLUDE,
-                    ReferenceKind.REQUIRE,
-                }
-                and reference.status is ResolutionStatus.DYNAMIC
+                reference.kind in _WIDENING_KINDS
+                and reference.status in _WIDENING_STATUSES
             )
-        }
+        ]
 
-        return {
-            file
-            for file in files
-            if (
-                file not in reachable
-                and file.file_type == "php"
-                and dynamic_sources
+        if not widening:
+            return set()
+
+        potential: set[File] = set()
+
+        while True:
+            live = reachable | potential
+
+            added = {
+                candidate
+                for reference in widening
+                if reference.source in live
+                for candidate in files
+                if (
+                    candidate not in live
+                    and self._could_load(reference, candidate)
+                )
+            }
+
+            queue: deque[File] = deque(
+                self._sorted_files(list(added)),
             )
-        }
 
+            while queue:
+                current = queue.popleft()
+
+                for dependency in self.graph.dependencies_of(current):
+                    if dependency not in live and dependency not in added:
+                        added.add(dependency)
+                        queue.append(dependency)
+
+            if not added:
+                return potential
+
+            potential |= added
+
+    @staticmethod
+    def _could_load(
+        reference: Reference,
+        candidate: File,
+    ) -> bool:
+        """Return whether an unresolved reference could load a file."""
+
+        kind = reference.kind
+        file_type = candidate.file_type
+
+        if kind in {ReferenceKind.INCLUDE, ReferenceKind.REQUIRE}:
+            return file_type in {"php", "html"}
+
+        if kind is ReferenceKind.STYLESHEET:
+            return file_type == "css"
+
+        if kind is ReferenceKind.SCRIPT:
+            return file_type in _JS_TYPES
+
+        if kind is ReferenceKind.IMPORT:
+            return file_type == "css" or file_type in _JS_TYPES
+
+        return False
     def _reachable_files(
         self,
         entry_points: tuple[File, ...],

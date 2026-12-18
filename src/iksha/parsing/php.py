@@ -1,8 +1,18 @@
 ﻿"""
 PHP parser for IKSHA.
 
-Extracts static include/require references from PHP source while
-avoiding references that occur inside strings or comments.
+Extracts include/require references from PHP source. Only text inside
+PHP open/close tags is scanned, so HTML output can never be mistaken
+for PHP code.
+
+The full include expression is read (to the end of the statement, with
+balanced brackets, quote and comment awareness, across lines) and then
+classified:
+
+    single plain string literal        -> CERTAIN, value is the path
+    statically evaluable expression    -> HIGH,    value is the expression
+    anything else (variables, constants,
+    calls, interpolation, concatenation) -> UNKNOWN, value is the expression
 
 This parser extracts evidence only. It does not resolve the referenced
 path against the project filesystem.
@@ -10,8 +20,12 @@ path against the project filesystem.
 
 from iksha.domain.file import File
 from iksha.domain.reference import Confidence, ReferenceKind
-from iksha.parsing.result import Observation, ParseResult
+from iksha.parsing.result import Diagnostic, Observation, ParseResult
+from iksha.php.regions import scan_php_regions, skip_non_code
+from iksha.php.static_expression import PHPStaticExpressionResolver
 from iksha.source.document import SourceDocument
+
+_WORD_OPERATORS = frozenset({"or", "and", "xor"})
 
 
 class PHPParser:
@@ -24,6 +38,9 @@ class PHPParser:
         "require_once": ReferenceKind.REQUIRE,
     }
 
+    def __init__(self) -> None:
+        self._static_expressions = PHPStaticExpressionResolver()
+
     def parse(
         self,
         file: File,
@@ -35,11 +52,11 @@ class PHPParser:
 
         if not document.success:
             result.diagnostics.append(
-                __import__(
-                    "iksha.parsing.result",
-                    fromlist=["Diagnostic"],
-                ).Diagnostic(
-                    message=document.error or "Source document could not be loaded",
+                Diagnostic(
+                    message=(
+                        document.error
+                        or "Source document could not be loaded"
+                    ),
                     severity="error",
                     source=file,
                 )
@@ -48,75 +65,71 @@ class PHPParser:
 
         text = document.text
 
-        i = 0
-        length = len(text)
+        for region in scan_php_regions(text):
+            self._scan_region(
+                file=file,
+                document=document,
+                text=text,
+                start=region.start,
+                end=region.end,
+                result=result,
+            )
 
-        while i < length:
+        return result
+
+    def _scan_region(
+        self,
+        file: File,
+        document: SourceDocument,
+        text: str,
+        start: int,
+        end: int,
+        result: ParseResult,
+    ) -> None:
+        """Scan one PHP code region for include/require keywords."""
+
+        i = start
+
+        while i < end:
+            skipped = skip_non_code(text, i)
+
+            if skipped is not None:
+                i = min(skipped, end)
+                continue
+
             character = text[i]
 
-            # -----------------------------------------
-            # Skip quoted strings
-            # -----------------------------------------
-
-            if character in ("'", '"'):
-                i = self._skip_string(text, i)
-                continue
-
-            # -----------------------------------------
-            # Skip line comments
-            # -----------------------------------------
-
-            if text.startswith("//", i):
-                i = self._skip_line_comment(text, i)
-                continue
-
-            if character == "#":
-                i = self._skip_line_comment(text, i)
-                continue
-
-            # -----------------------------------------
-            # Skip block comments
-            # -----------------------------------------
-
-            if text.startswith("/*", i):
-                i = self._skip_block_comment(text, i)
-                continue
-
-            # -----------------------------------------
-            # PHP keyword detection
-            # -----------------------------------------
-
             if self._is_identifier_start(character):
-                start = i
+                word_start = i
 
-                while (
-                    i < length
-                    and self._is_identifier_part(text[i])
-                ):
+                while i < end and self._is_identifier_part(text[i]):
                     i += 1
 
-                word = text[start:i].lower()
+                word = text[word_start:i].lower()
 
-                if word in self._KEYWORDS:
+                if (
+                    word in self._KEYWORDS
+                    and not self._is_member_or_variable(
+                        text,
+                        word_start,
+                    )
+                ):
                     observation = self._parse_reference(
                         document=document,
                         text=text,
-                        keyword_start=start,
+                        keyword_start=word_start,
                         keyword_end=i,
+                        limit=end,
                         kind=self._KEYWORDS[word],
                         file=file,
                     )
 
                     if observation is not None:
-                        result.observations.append(
-                            observation
-                        )
+                        result.observations.append(observation)
 
                 continue
 
             i += 1
-
-        return result
 
     def _parse_reference(
         self,
@@ -124,149 +137,324 @@ class PHPParser:
         text: str,
         keyword_start: int,
         keyword_end: int,
+        limit: int,
         kind: ReferenceKind,
         file: File,
     ) -> Observation | None:
-        """Parse the expression immediately following a PHP keyword."""
+        """Read and classify the expression following a keyword."""
 
-        i = keyword_end
-        length = len(text)
+        expression = self._read_expression(
+            text,
+            keyword_end,
+            limit,
+        )
 
-        # Skip whitespace.
-        while i < length and text[i].isspace():
-            i += 1
-
-        if i >= length:
-            return None
-
-        # Optional opening parenthesis.
-        if text[i] == "(":
-            i += 1
-
-            while i < length and text[i].isspace():
-                i += 1
-
-        if i >= length:
+        if not expression:
             return None
 
         location = document.location_at(keyword_start)
+        literal = self._plain_literal(expression)
 
-        # -----------------------------------------
-        # Static quoted path
-        # -----------------------------------------
-
-        if text[i] in ("'", '"'):
-            quote = text[i]
-            value_start = i + 1
-
-            i = value_start
-
-            escaped = False
-
-            while i < length:
-                character = text[i]
-
-                if escaped:
-                    escaped = False
-                elif character == "\\":
-                    escaped = True
-                elif character == quote:
-                    break
-
-                i += 1
-
-            if i >= length:
-                return Observation(
-                    source=file,
-                    kind=kind,
-                    value=text[value_start:],
-                    location=location,
-                    confidence=Confidence.LOW,
-                )
-
-            value = text[value_start:i]
-
+        if literal is not None:
             return Observation(
                 source=file,
                 kind=kind,
-                value=value,
+                value=literal,
                 location=location,
                 confidence=Confidence.CERTAIN,
             )
 
-        # -----------------------------------------
-        # Dynamic expression
-        # -----------------------------------------
-
-        expression_start = i
-
-        while i < length:
-            character = text[i]
-
-            if character in (";", "\n", "\r", ")"):
-                break
-
-            i += 1
-
-        expression = text[
-            expression_start:i
-        ].strip()
-
-        if not expression:
-            return None
+        evaluated = self._static_expressions.resolve(expression)
 
         return Observation(
             source=file,
             kind=kind,
             value=expression,
             location=location,
-            confidence=Confidence.LOW,
+            confidence=(
+                Confidence.HIGH
+                if evaluated.resolved
+                else Confidence.UNKNOWN
+            ),
         )
 
-    @staticmethod
-    def _skip_string(text: str, start: int) -> int:
-        """Skip a single- or double-quoted PHP string."""
+    def _read_expression(
+        self,
+        text: str,
+        start: int,
+        limit: int,
+    ) -> str:
+        """
+        Read an include operand up to the end of its statement.
 
-        quote = text[start]
-        i = start + 1
-        length = len(text)
-        escaped = False
+        Stops at a top-level ';', ',', '?', ':', '&&', '||', or the
+        words or/and/xor, at an unbalanced closing bracket, or at the
+        end of the PHP region. Strings are kept verbatim, comments are
+        dropped, and whitespace/concatenation spacing is normalized so
+        the static evaluator sees one canonical form.
+        """
 
-        while i < length:
+        pieces: list[str] = []
+        depth = 0
+        i = start
+
+        while i < limit:
             character = text[i]
 
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == quote:
-                return i + 1
+            skipped = skip_non_code(text, i)
+
+            if skipped is not None:
+                end = min(skipped, limit)
+                keep = character in ("'", '"', "<")
+                pieces.append(text[i:end] if keep else " ")
+                i = end
+                continue
+
+            if self._is_identifier_start(character):
+                word_end = i
+
+                while (
+                    word_end < limit
+                    and self._is_identifier_part(text[word_end])
+                ):
+                    word_end += 1
+
+                word = text[i:word_end]
+                previous = text[i - 1] if i > start else ""
+
+                if (
+                    depth == 0
+                    and previous != "$"
+                    and word.lower() in _WORD_OPERATORS
+                ):
+                    break
+
+                pieces.append(word)
+                i = word_end
+                continue
+
+            if text.startswith("::", i):
+                pieces.append("::")
+                i += 2
+                continue
+
+            if character in "([{":
+                depth += 1
+            elif character in ")]}":
+                if depth == 0:
+                    break
+
+                depth -= 1
+            elif depth == 0:
+                if character in (";", ",", "?", ":"):
+                    break
+
+                if character in ("&", "|") and text.startswith(
+                    character * 2,
+                    i,
+                ):
+                    break
+
+            pieces.append(character)
+            i += 1
+
+        expression = self._normalize("".join(pieces))
+
+        while self._wrapped_in_parentheses(expression):
+            expression = expression[1:-1].strip()
+
+        return expression
+
+    @staticmethod
+    def _normalize(expression: str) -> str:
+        """
+        Canonicalize whitespace outside strings.
+
+        Runs of whitespace become one space, the concatenation operator
+        becomes ' . ', and padding just inside parentheses is removed.
+        """
+
+        out: list[str] = []
+        length = len(expression)
+        i = 0
+
+        while i < length:
+            character = expression[i]
+
+            skipped = skip_non_code(expression, i)
+
+            if skipped is not None:
+                out.append(expression[i:skipped])
+                i = skipped
+                continue
+
+            if character.isspace():
+                while i < length and expression[i].isspace():
+                    i += 1
+
+                out.append(" ")
+                continue
+
+            if character == "(":
+                out.append("(")
+                i += 1
+
+                while i < length and expression[i].isspace():
+                    i += 1
+
+                continue
+
+            if character == ")":
+                while out and out[-1] == " ":
+                    out.pop()
+
+                out.append(")")
+                i += 1
+                continue
+
+            is_number_dot = (
+                character == "."
+                and i > 0
+                and expression[i - 1].isdigit()
+                and i + 1 < length
+                and expression[i + 1].isdigit()
+            )
+
+            if character == "." and not is_number_dot:
+                while out and out[-1] == " ":
+                    out.pop()
+
+                out.append(" . ")
+                i += 1
+
+                while i < length and expression[i].isspace():
+                    i += 1
+
+                continue
+
+            out.append(character)
+            i += 1
+
+        return "".join(out).strip()
+
+    @staticmethod
+    def _wrapped_in_parentheses(expression: str) -> bool:
+        """Return whether one '(' ... ')' pair wraps the entire expression."""
+
+        if not expression.startswith("("):
+            return False
+
+        depth = 0
+        i = 0
+
+        while i < len(expression):
+            skipped = skip_non_code(expression, i)
+
+            if skipped is not None:
+                i = skipped
+                continue
+
+            character = expression[i]
+
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+
+                if depth == 0:
+                    return i == len(expression) - 1
 
             i += 1
 
-        return length
+        return False
+
+    @classmethod
+    def _plain_literal(cls, expression: str) -> str | None:
+        """
+        Return the inner text when the expression is exactly one plain
+        string literal, otherwise None.
+
+        A double-quoted string containing an unescaped '$' is
+        interpolated, so it is dynamic and not a plain literal.
+        """
+
+        if len(expression) < 2:
+            return None
+
+        quote = expression[0]
+
+        if quote not in ("'", '"'):
+            return None
+
+        if not cls._is_single_literal(expression):
+            return None
+
+        inner = expression[1:-1]
+
+        if quote == '"' and cls._has_interpolation(inner):
+            return None
+
+        return inner
 
     @staticmethod
-    def _skip_line_comment(text: str, start: int) -> int:
-        """Skip until the next newline."""
+    def _is_single_literal(expression: str) -> bool:
+        """Return whether one terminated literal spans the whole text."""
 
-        newline = text.find("\n", start)
+        quote = expression[0]
+        i = 1
 
-        if newline == -1:
-            return len(text)
+        while i < len(expression):
+            character = expression[i]
 
-        return newline + 1
+            if character == "\\":
+                i += 2
+                continue
+
+            if character == quote:
+                return i == len(expression) - 1
+
+            i += 1
+
+        return False
 
     @staticmethod
-    def _skip_block_comment(text: str, start: int) -> int:
-        """Skip a block comment."""
+    def _has_interpolation(inner: str) -> bool:
+        """Return whether a double-quoted body has an unescaped '$'."""
 
-        end = text.find("*/", start + 2)
+        i = 0
 
-        if end == -1:
-            return len(text)
+        while i < len(inner):
+            character = inner[i]
 
-        return end + 2
+            if character == "\\":
+                i += 2
+                continue
+
+            if character == "$":
+                return True
+
+            i += 1
+
+        return False
+
+    @staticmethod
+    def _is_member_or_variable(text: str, start: int) -> bool:
+        """
+        Return whether the word at ``start`` is not a language construct.
+
+        Rejects $include, $obj->include(...), $obj?->include(...),
+        Foo::include(...) and \\include.
+        """
+
+        if start == 0:
+            return False
+
+        previous = text[start - 1]
+
+        if previous in ("$", "\\"):
+            return True
+
+        return text[max(start - 2, 0):start] in ("->", "::")
 
     @staticmethod
     def _is_identifier_start(character: str) -> bool:
@@ -278,7 +466,4 @@ class PHPParser:
     def _is_identifier_part(character: str) -> bool:
         """Return whether a character can continue an identifier."""
 
-        return (
-            character.isalnum()
-            or character == "_"
-        )
+        return character.isalnum() or character == "_"

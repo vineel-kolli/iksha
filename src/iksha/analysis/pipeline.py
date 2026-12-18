@@ -6,11 +6,18 @@ dependency graph, and reachability analysis without putting
 language-specific logic into the orchestration layer.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from iksha.analysis.dynamic_evidence import DynamicEvidence
 from iksha.analysis.entry_points import EntryPointResolver
 from iksha.analysis.reachability import ReachabilityAnalyzer
 from iksha.analysis.reachability_result import ReachabilityResult
+from iksha.analysis.selector_usage import (
+    SelectorUsage,
+    analyze_selector_usage,
+)
+from iksha.analysis.selector_usage_result import SelectorUsageResult
+from iksha.analysis.usage_index import HtmlIndex
 from iksha.config.loader import load_config
 from iksha.config.model import Config
 from iksha.dependency.registry import ResolverRegistry
@@ -24,16 +31,18 @@ from iksha.domain.reference import (
 )
 from iksha.domain.resolution import ResolutionStatus
 from iksha.graph.dependency import DependencyGraph
+from iksha.parsing.css import CssParser
+from iksha.parsing.html_document import HtmlDocument
+from iksha.parsing.javascript import JavascriptParser
 from iksha.parsing.registry import ParserRegistry
 from iksha.parsing.result import Diagnostic, Observation
-from iksha.parsing.html_document import HtmlDocument
+from iksha.parsing.string_tokens import (
+    StringTokenIndex,
+    inline_blocks,
+    mask_outside_blocks,
+)
 from iksha.references.extractor import ReferenceExtractor
 from iksha.source.loader import SourceLoader
-from iksha.analysis.selector_usage_result import SelectorUsageResult
-from iksha.analysis.selector_usage import (
-    SelectorUsage,
-    analyze_selector_usage,
-)
 
 
 @dataclass
@@ -68,6 +77,15 @@ class AnalysisResult:
     )
     selector_usage: SelectorUsageResult = field(
         default_factory=SelectorUsageResult
+    )
+    dynamic_evidence: DynamicEvidence = field(
+        default_factory=DynamicEvidence
+    )
+    string_tokens: StringTokenIndex = field(
+        default_factory=StringTokenIndex
+    )
+    inline_selectors: dict[File, list[Observation]] = field(
+        default_factory=dict
     )
     reachability: ReachabilityResult | None = None
 
@@ -106,11 +124,14 @@ class AnalysisPipeline:
         self.source_loader = source_loader
         self.parser_registry = parser_registry
         self.resolver_registry = resolver_registry
-        self.config = (
-            config
-            if config is not None
-            else load_config(project.root).config
-        )
+        if config is None:
+            loaded = load_config(project.root)
+            config = loaded.config
+
+            if config_diagnostics is None:
+                config_diagnostics = loaded.diagnostics
+
+        self.config = config
         self.config_diagnostics = list(
             config_diagnostics or ()
         )
@@ -207,7 +228,26 @@ class AnalysisPipeline:
                             document,
                         )
                     )
+            if file.file_type in {"html", "php"}:
+                self._parse_inline_scripts(
+                    file,
+                    document,
+                    parse_result,
+                )
+                self._parse_inline_styles(
+                    file,
+                    document,
+                    parse_result,
+                    result.inline_selectors,
+                )
 
+            self._index_string_tokens(
+                file,
+                document,
+                result.string_tokens,
+            )
+            if not parse_result.success:
+                result.incomplete_files.add(file)
             result.diagnostics.extend(
                 parse_result.diagnostics
             )
@@ -245,10 +285,17 @@ class AnalysisPipeline:
                             target=reference.target,
                         )
                     )
+        result.dynamic_evidence = DynamicEvidence.from_observations(
+            result.observations,
+            result.references,
+        )
         result.selector_usage = self._analyze_selector_usage(
             result.observations,
             result.html_documents,
             result.incomplete_files,
+            result.dynamic_evidence,
+            result.string_tokens,
+            result.inline_selectors,
         )
         entry_points = EntryPointResolver(
             self.project,
@@ -265,7 +312,81 @@ class AnalysisPipeline:
         )
 
         return result
+    def _parse_inline_scripts(
+        self,
+        file: File,
+        document,
+        parse_result,
+    ) -> None:
+        """Parse inline <script> blocks of an HTML or PHP file as JS."""
 
+        masked = mask_outside_blocks(document.text, "script")
+
+        if masked is None:
+            return
+
+        script_document = replace(document, text=masked)
+        script_result = JavascriptParser().parse(
+            file,
+            script_document,
+        )
+
+        parse_result.observations.extend(script_result.observations)
+        parse_result.diagnostics.extend(script_result.diagnostics)
+    def _parse_inline_styles(
+        self,
+        file: File,
+        document,
+        parse_result,
+        inline_selectors: dict[File, list[Observation]],
+    ) -> None:
+        """Parse inline <style> blocks of an HTML or PHP file as CSS."""
+
+        masked = mask_outside_blocks(document.text, "style")
+
+        if masked is None:
+            return
+
+        style_document = replace(document, text=masked)
+        style_result = CssParser().parse(file, style_document)
+
+        # Parse diagnostics are dropped on purpose: PHP-templated CSS
+        # produces noise, and inline CSS is best-effort evidence.
+        for observation in style_result.observations:
+            if observation.kind is ReferenceKind.DOM_SELECTOR:
+                inline_selectors.setdefault(file, []).append(
+                    observation
+                )
+            else:
+                # @import resolves relative to the page.
+                parse_result.observations.append(observation)
+    @staticmethod
+    def _index_string_tokens(
+        file: File,
+        document,
+        index: StringTokenIndex,
+    ) -> None:
+        """Record class-like words from string literals."""
+
+        locate = document.location_at
+
+        if file.file_type == "php":
+            index.add_text(file, document.text, "php", locate)
+        elif file.file_type in {"js", "javascript", "mjs", "jsx"}:
+            index.add_text(file, document.text, "js", locate)
+
+        if file.file_type in {"html", "php"}:
+            for content, offset in inline_blocks(
+                document.text,
+                "script",
+            ):
+                index.add_text(
+                    file,
+                    content,
+                    "js",
+                    locate,
+                    base_offset=offset,
+                )
     def _project_files(self):
         """Return project files in deterministic order."""
 
@@ -281,6 +402,9 @@ class AnalysisPipeline:
         observations: list[Observation],
         html_documents: dict[File, HtmlDocument],
         incomplete_files: set[File],
+        dynamic_evidence: DynamicEvidence,
+        string_tokens: StringTokenIndex,
+        inline_selectors: dict[File, list[Observation]]
     ) -> SelectorUsageResult:
         """Correlate CSS selector observations with usage evidence."""
 
@@ -299,22 +423,22 @@ class AnalysisPipeline:
                 )
             )
         ]
-
+        html_index = HtmlIndex.from_documents(html_documents)
         result: dict[File, tuple[SelectorUsage, ...]] = {}
 
         for file in self._project_files():
-            if file.file_type != "css":
-                continue
-
-            selectors = [
-                observation
-                for observation in observations
-                if (
-                    observation.source is file
-                    and observation.kind
-                    is ReferenceKind.DOM_SELECTOR
-                )
-            ]
+            if file.file_type == "css":
+                selectors = [
+                    observation
+                    for observation in observations
+                    if (
+                        observation.source is file
+                        and observation.kind
+                        is ReferenceKind.DOM_SELECTOR
+                    )
+                ]
+            else:
+                selectors = inline_selectors.get(file, [])
 
             if not selectors:
                 continue
@@ -325,6 +449,9 @@ class AnalysisPipeline:
                     usage_observations,
                     html_documents=html_documents,
                     incomplete_files=incomplete_files,
+                    dynamic_evidence=dynamic_evidence,
+                    string_tokens=string_tokens,
+                    html_index=html_index,
                 )
                 for selector in selectors
             )

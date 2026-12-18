@@ -6,11 +6,10 @@ from iksha.config.loader import load_config
 from iksha.domain.project import Project
 from iksha.domain.reference import ReferenceKind
 from iksha.inventory.project_inventory import ProjectInventory
-from iksha.parsing.defaults import register_default_parsers
 from iksha.parsing.php import PHPParser
 from iksha.parsing.registry import ParserRegistry
 from iksha.source.loader import SourceLoader
-from iksha.domain.states import ReachabilityState, UsageState
+from iksha.domain.states import ReachabilityState, UsageState, Confidence
 
 
 def create_project(tmp_path: Path) -> Project:
@@ -911,7 +910,7 @@ def test_pipeline_preserves_php_dependencies_and_template_usage(
     )
 
 
-def test_pipeline_does_not_treat_php_string_as_template_markup(
+def test_pipeline_treats_php_string_class_as_possible_usage_only(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "index.php").write_text(
@@ -930,15 +929,25 @@ def test_pipeline_does_not_treat_php_string_as_template_markup(
     result = pipeline.run()
 
     css_file = project.get_by_relative_path("style.css")
+    php_file = project.get_by_relative_path("index.php")
 
     assert css_file is not None
+    assert php_file is not None
 
     usages = result.selector_usage.usages_for(css_file)
 
     assert len(usages) == 1
     assert usages[0].selector == ".card"
-    assert usages[0].state is UsageState.STATICALLY_UNUSED
 
+    # A PHP string is weak evidence: possible use, never definite.
+    assert usages[0].state is UsageState.POSSIBLY_USED
+    assert all(
+        observation.confidence is Confidence.LOW
+        for observation in usages[0].evidence
+    )
+
+    # The string must not be treated as real template markup.
+    assert not result.html_documents[php_file].elements
 
 def test_pipeline_returns_unknown_when_html_source_cannot_be_loaded(
     tmp_path: Path,
@@ -970,3 +979,576 @@ def test_pipeline_returns_unknown_when_html_source_cannot_be_loaded(
     assert len(usages) == 1
     assert usages[0].selector == ".card"
     assert usages[0].state is UsageState.UNKNOWN
+
+
+def test_pipeline_marks_html_incomplete_when_parser_reports_error(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from iksha.parsing.html import HtmlParser
+    from iksha.parsing.result import Diagnostic
+
+    (tmp_path / "index.html").write_text(
+        '<div class="other"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".card { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+
+    original_parse = HtmlParser.parse
+
+    def parse_with_error(self, file, document):
+        result = original_parse(self, file, document)
+        result.diagnostics.append(
+            Diagnostic(
+                message="Simulated HTML parser failure",
+                severity="error",
+                source=file,
+            )
+        )
+        return result
+
+    monkeypatch.setattr(HtmlParser, "parse", parse_with_error)
+
+    result = make_pipeline(project).run()
+
+    html_file = project.get_by_relative_path("index.html")
+    css_file = project.get_by_relative_path("style.css")
+
+    assert html_file is not None
+    assert css_file is not None
+
+    assert html_file in result.incomplete_files
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert len(usages) == 1
+    assert usages[0].selector == ".card"
+    assert usages[0].state is UsageState.UNKNOWN
+
+def test_pipeline_treats_concatenated_include_as_dynamic(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<?php include 'pages/' . $page . '.php'; ?>",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "pages" / "home.php").write_text(
+        "<?php echo 1; ?>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+
+    loaded = load_config(
+        tmp_path,
+        cli_overrides={"entryPoints": ["index.php"]},
+    )
+
+    result = create_analysis_pipeline(
+        project,
+        config=loaded.config,
+    ).run()
+
+    home = project.get_by_relative_path("pages/home.php")
+
+    assert home is not None
+    assert result.reachability.state_for(
+        home,
+    ) is ReachabilityState.POTENTIALLY_REACHABLE
+
+
+def test_pipeline_static_class_survives_dynamic_sibling_in_php(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        '<div class="btn <?= $variant ?>">Buy</div>',
+        encoding="utf-8",
+    )
+
+    (tmp_path / "style.css").write_text(
+        ".btn { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+
+    assert css_file is not None
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert len(usages) == 1
+    assert usages[0].state is UsageState.DEFINITELY_USED
+
+
+def test_pipeline_dynamic_php_class_blocks_statically_unused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        '<div class="<?= $c ?>"></div>',
+        encoding="utf-8",
+    )
+
+    (tmp_path / "style.css").write_text(
+        ".promo { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+
+    assert css_file is not None
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert len(usages) == 1
+    assert usages[0].state is UsageState.UNKNOWN
+    assert len(result.dynamic_evidence.classes) == 1
+
+
+def test_pipeline_dynamic_prefix_only_affects_matching_selectors(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        '<div class="btn-<?= $size ?>"></div>',
+        encoding="utf-8",
+    )
+
+    (tmp_path / "style.css").write_text(
+        ".btn-large { color: red; }\n.card { color: blue; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+
+    assert css_file is not None
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert [usage.selector for usage in usages] == [
+        ".btn-large",
+        ".card",
+    ]
+    assert usages[0].state is UsageState.POSSIBLY_USED
+    assert usages[1].state is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_dynamic_javascript_class_blocks_statically_unused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.js").write_text(
+        "el.classList.add(name);",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "style.css").write_text(
+        ".card { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+
+    assert css_file is not None
+
+    usages = result.selector_usage.usages_for(css_file)
+
+    assert usages[0].state is UsageState.UNKNOWN
+
+
+def test_pipeline_records_dynamic_stylesheet_loader(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        '<link rel="stylesheet" href="<?= $theme ?>.css">',
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    assert len(result.dynamic_evidence.stylesheet_loaders) == 1
+
+
+def states_for(result, project, name: str) -> dict[str, UsageState]:
+    css_file = project.get_by_relative_path(name)
+
+    assert css_file is not None
+
+    return {
+        usage.selector: usage.state
+        for usage in result.selector_usage.usages_for(css_file)
+    }
+
+
+def test_pipeline_jquery_selectors_and_class_methods(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.js").write_text(
+        '$(".card").addClass("active");\n'
+        '$("#main").find(".item");\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".card { color: red; }\n"
+        ".active { color: red; }\n"
+        ".item { color: red; }\n"
+        "#main { color: red; }\n"
+        ".unused { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".card"] is UsageState.DEFINITELY_USED
+    assert states[".active"] is UsageState.DEFINITELY_USED
+    assert states[".item"] is UsageState.DEFINITELY_USED
+    assert states["#main"] is UsageState.DEFINITELY_USED
+    assert states[".unused"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_element_id_assignment_is_id_evidence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.js").write_text(
+        'el.id = "hero";\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "#hero { color: red; }\n#other { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states["#hero"] is UsageState.DEFINITELY_USED
+    assert states["#other"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_variable_named_id_is_not_id_evidence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.js").write_text(
+        "var id = 5;\nvar o = {id: 1};\nif (x.id == 'hero') {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "#hero { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states["#hero"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_parses_inline_script_blocks(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        "<div></div>\n"
+        "<script>\n"
+        'document.querySelector(".box");\n'
+        'el.classList.add("on");\n'
+        "</script>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".box { color: red; }\n"
+        ".on { color: red; }\n"
+        ".zzz { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".box"] is UsageState.DEFINITELY_USED
+    assert states[".on"] is UsageState.DEFINITELY_USED
+    assert states[".zzz"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_string_literal_classes_are_possibly_used(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.js").write_text(
+        "const t = '<li class=\"item hot\">';\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "index.php").write_text(
+        "<?php $c = 'badge new'; ?>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".item { color: red; }\n"
+        ".badge { color: red; }\n"
+        ".cold { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".item"] is UsageState.POSSIBLY_USED
+    assert states[".badge"] is UsageState.POSSIBLY_USED
+    assert states[".cold"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_complex_selector_with_js_added_class(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="menu"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "app.js").write_text(
+        'el.classList.add("item");',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".menu .item { color: red; }\n"
+        ".menu .ghost { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".menu .item"] is UsageState.POSSIBLY_USED
+    assert states[".menu .ghost"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_static_complex_match_is_still_definite(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="menu"><span class="item"></span></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".menu .item { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".menu .item"] is UsageState.DEFINITELY_USED
+
+
+def test_pipeline_body_rule_in_php_partial_is_not_unused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<p>partial without a body tag</p>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "body { margin: 0; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states["body"] is UsageState.POSSIBLY_USED
+
+
+def test_pipeline_keyframe_steps_are_not_selectors(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<div class="spinner"></div>',
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "@keyframes spin {\n"
+        "  from { opacity: 0; }\n"
+        "  50% { opacity: 0.5; }\n"
+        "  to { opacity: 1; }\n"
+        "}\n"
+        ".spinner { animation: spin 1s; }\n"
+        "@media (min-width: 1px) { .spinner { color: red; } }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert set(states) == {".spinner"}
+    assert states[".spinner"] is UsageState.DEFINITELY_USED
+
+
+def test_pipeline_inline_style_selectors_use_page_evidence(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        "<style>\n"
+        ".used { color: red; }\n"
+        ".dead { color: blue; }\n"
+        "</style>\n"
+        '<div class="used"></div>\n',
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "index.html")
+
+    assert states[".used"] is UsageState.DEFINITELY_USED
+    assert states[".dead"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_inline_style_does_not_count_as_usage(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        "<style>.dead { color: blue; }</style>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".dead { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+    states = states_for(result, project, "style.css")
+
+    assert states[".dead"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_inline_style_import_is_a_dependency(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text(
+        '<style>@import "base.css";</style>',
+        encoding="utf-8",
+    )
+    (tmp_path / "base.css").write_text(
+        ".x { color: red; }\n",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    imports = [
+        reference
+        for reference in result.references
+        if reference.kind is ReferenceKind.IMPORT
+    ]
+
+    assert len(imports) == 1
+    assert imports[0].resolved
+
+
+def test_pipeline_case_insensitive_config_resolves_include_case(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "iksha.config.json").write_text(
+        '{"caseSensitivity": "insensitive",'
+        ' "entryPoints": ["index.php"]}',
+        encoding="utf-8",
+    )
+    (tmp_path / "index.php").write_text(
+        "<?php include 'Header.php'; ?>",
+        encoding="utf-8",
+    )
+    (tmp_path / "header.php").write_text(
+        "<p>header</p>",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = create_analysis_pipeline(project).run()
+
+    header = project.get_by_relative_path("header.php")
+
+    assert header is not None
+    assert (
+        result.reachability.state_for(header)
+        is ReachabilityState.REACHABLE
+    )
+
+
+
+def test_pipeline_php_string_markup_does_not_leak_into_dom(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<?php echo '<ul><li>a</li></ul>'; $a->b; ?>\n<p>x</p>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        "li { color: red; }\nul li { color: blue; }\nh1 { color: green; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+    assert css_file is not None
+
+    states = {
+        usage.selector: usage.state
+        for usage in result.selector_usage.usages_for(css_file)
+    }
+
+    # Tags written in a PHP string are weak evidence, never "dead".
+    assert states["li"] is UsageState.POSSIBLY_USED
+    assert states["ul li"] is UsageState.POSSIBLY_USED
+    # Nothing anywhere mentions h1.
+    assert states["h1"] is UsageState.STATICALLY_UNUSED
+
+
+def test_pipeline_wordpress_body_class_is_dynamic(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.php").write_text(
+        "<body <?php body_class(); ?>><p>x</p></body>",
+        encoding="utf-8",
+    )
+    (tmp_path / "style.css").write_text(
+        ".home { color: red; }",
+        encoding="utf-8",
+    )
+
+    project = ProjectInventory(tmp_path).scan()
+    result = make_pipeline(project).run()
+
+    css_file = project.get_by_relative_path("style.css")
+    assert css_file is not None
+
+    usage = result.selector_usage.usages_for(css_file)[0]
+
+    assert usage.state is not UsageState.STATICALLY_UNUSED
