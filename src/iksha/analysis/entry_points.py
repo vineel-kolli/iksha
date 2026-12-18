@@ -4,6 +4,7 @@ Entry-point resolution for IKSHA.
 
 from iksha.domain.file import File
 from iksha.domain.project import Project
+import posixpath
 
 GUESSED_ENTRY_POINTS = ("index.php", "index.html")
 class EntryPointResolver:
@@ -66,10 +67,25 @@ class EntryPointResolver:
     def _normalize(
         value: str,
     ) -> str:
-        """Normalize a configured project-relative entry-point path."""
+        """
+        Normalize a configured entry-point path to a root-relative one.
 
-        return (
-            value.strip()
-            .replace("\\", "/")
-            .lstrip("./")
-        )
+        Paths that point outside the project are rejected (empty).
+        """
+
+        path = value.strip().replace("\\", "/")
+
+        while path.startswith("./"):
+            path = path[2:]
+
+        path = path.lstrip("/")
+
+        if not path:
+            return ""
+
+        path = posixpath.normpath(path)
+
+        if path in {".", ".."} or path.startswith("../"):
+            return ""
+
+        return path

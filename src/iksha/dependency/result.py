@@ -14,6 +14,7 @@ class ResolutionResult:
 
     observation: Observation
     target: File | None = None
+    candidates: tuple[File, ...] = ()
 
     @property
     def resolved(self) -> bool:

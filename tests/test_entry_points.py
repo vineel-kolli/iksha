@@ -200,3 +200,21 @@ def test_guess_returns_empty_when_no_index_exists(
     ).scan()
 
     assert EntryPointResolver(project).guess() == ()
+
+
+def test_entry_point_outside_project_is_rejected(
+    tmp_path: Path,
+) -> None:
+    project = create_project(
+        tmp_path,
+    )
+
+    resolver = EntryPointResolver(
+        project,
+    )
+
+    assert resolver.resolve(("../index.php",)) == ()
+    assert [
+        file.relative_path
+        for file in resolver.resolve(("pages/../index.php",))
+    ] == ["index.php"]

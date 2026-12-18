@@ -217,7 +217,8 @@ class ReachabilityAnalyzer:
         candidate: File,
     ) -> bool:
         """Return whether an unresolved reference could load a file."""
-
+        if reference.candidates and candidate not in reference.candidates:
+            return False
         kind = reference.kind
         file_type = candidate.file_type
 

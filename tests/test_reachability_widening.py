@@ -193,3 +193,29 @@ def test_statically_reachable_files_stay_reachable():
     )
 
     assert states["header.php"] is ReachabilityState.REACHABLE
+
+
+def test_ambiguous_reference_only_widens_its_candidates():
+    index = make_file("index.php")
+    first = make_file("a/app.js")
+    second = make_file("b/app.js")
+    unrelated = make_file("other.js")
+
+    reference = Reference(
+        source=index,
+        kind=ReferenceKind.SCRIPT,
+        raw_target="app.js",
+        status=ResolutionStatus.AMBIGUOUS,
+        candidates=(first, second),
+    )
+
+    states = classify(
+        DependencyGraph(),
+        index,
+        [index, first, second, unrelated],
+        [reference],
+    )
+
+    assert states["a/app.js"] is ReachabilityState.POTENTIALLY_REACHABLE
+    assert states["b/app.js"] is ReachabilityState.POTENTIALLY_REACHABLE
+    assert states["other.js"] is ReachabilityState.UNREACHABLE
