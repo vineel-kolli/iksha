@@ -8,6 +8,7 @@ language-specific logic into the orchestration layer.
 
 from dataclasses import dataclass, field, replace
 
+from iksha.analysis.dead_code import DeadCodeResult, analyze_dead_code
 from iksha.analysis.dynamic_evidence import DynamicEvidence
 from iksha.analysis.entry_points import EntryPointResolver
 from iksha.analysis.reachability import ReachabilityAnalyzer
@@ -88,6 +89,9 @@ class AnalysisResult:
         default_factory=dict
     )
     reachability: ReachabilityResult | None = None
+    dead_code: DeadCodeResult = field(
+        default_factory=DeadCodeResult
+    )
 
     config: Config | None = None
 
@@ -334,6 +338,14 @@ class AnalysisPipeline:
             files=list(self.project.files.values()),
             references=result.references,
             entry_points_guessed=entry_points_guessed,
+        )
+
+        result.dead_code = analyze_dead_code(
+            self.project.files.values(),
+            result.reachability,
+            result.selector_usage,
+            result.dynamic_evidence,
+            result.incomplete_files,
         )
 
         return result
