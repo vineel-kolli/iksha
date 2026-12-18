@@ -2,9 +2,10 @@
 Entry-point resolution for IKSHA.
 """
 
+import posixpath
+
 from iksha.domain.file import File
 from iksha.domain.project import Project
-import posixpath
 
 GUESSED_ENTRY_POINTS = ("index.php", "index.html")
 class EntryPointResolver:

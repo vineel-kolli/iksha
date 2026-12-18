@@ -9,10 +9,11 @@ from pathlib import Path
 
 from iksha.dependency.result import ResolutionResult
 from iksha.domain.file import File
+from iksha.domain.identity import file_identity_key
 from iksha.domain.reference import ReferenceKind
 from iksha.parsing.result import Observation
 from iksha.php.static_path import PHPStaticPathEvaluator
-from iksha.domain.identity import file_identity_key
+
 
 class PHPDependencyResolver:
     """
@@ -26,6 +27,10 @@ class PHPDependencyResolver:
     - targets must remain inside the project
     - only PHP files are accepted
     - relative paths are resolved from the source file context
+    - plain relative paths (no ./, ../ or /) are also looked up from the
+      project root, because PHP searches the working directory first; a
+      match in both places, or only from the root, is reported as
+      ambiguous instead of resolved
     """
 
     def __init__(
