@@ -4,11 +4,12 @@ Dependency graph for IKSHA.
 Stores resolved relationships between authoritative project files
 while preserving the source evidence that produced each relationship.
 """
-
+from collections import deque
 from dataclasses import dataclass
 
 from iksha.domain.file import File
 from iksha.parsing.result import Observation
+
 
 
 @dataclass(frozen=True)
@@ -233,62 +234,173 @@ class DependencyGraph:
 
         return None
 
-    def has_cycle(self) -> bool:
-        """Return whether the graph contains at least one cycle."""
-
-        return bool(self.cycles())
-
-    def cycles(self) -> list[tuple[File, ...]]:
+    def strongly_connected_components(self) -> list[tuple[File, ...]]:
         """
-        Return simple cycles in deterministic order.
+        Return groups of files that depend on each other in a loop.
 
-        Each cycle is rotated so it starts at the file with the
-        lowest relative path.
+        Only components that contain a cycle are returned: two or more
+        mutually dependent files, or one file that includes itself.
+        Uses an iterative version of Tarjan's algorithm, so it runs in
+        linear time and cannot hit Python's recursion limit however
+        long an include chain is. Files inside a component and the
+        components themselves are sorted by path for determinism.
         """
-
-        found: set[tuple[File, ...]] = set()
 
         nodes = sorted(
             set(self._forward) | set(self._reverse),
             key=self._file_sort_key,
         )
 
-        for start in nodes:
-            stack: list[File] = []
-            on_stack: set[File] = set()
+        neighbors: dict[File, list[File]] = {}
 
-            def visit(node: File) -> None:
-                stack.append(node)
-                on_stack.add(node)
+        def sorted_neighbors(node: File) -> list[File]:
+            cached = neighbors.get(node)
 
-                neighbors = sorted(
+            if cached is None:
+                cached = sorted(
                     self._forward.get(node, ()),
                     key=self._file_sort_key,
                 )
+                neighbors[node] = cached
 
-                for neighbor in neighbors:
-                    if neighbor in on_stack:
-                        index = stack.index(neighbor)
-                        found.add(
-                            self._canonicalize_cycle(
-                                stack[index:]
-                            )
+            return cached
+
+        counter = 0
+        index: dict[File, int] = {}
+        low: dict[File, int] = {}
+        stack: list[File] = []
+        on_stack: set[File] = set()
+        components: list[tuple[File, ...]] = []
+
+        for root in nodes:
+            if root in index:
+                continue
+
+            index[root] = low[root] = counter
+            counter += 1
+            stack.append(root)
+            on_stack.add(root)
+            work = [(root, iter(sorted_neighbors(root)))]
+
+            while work:
+                node, remaining = work[-1]
+                descended = False
+
+                for neighbor in remaining:
+                    if neighbor not in index:
+                        index[neighbor] = low[neighbor] = counter
+                        counter += 1
+                        stack.append(neighbor)
+                        on_stack.add(neighbor)
+                        work.append(
+                            (neighbor, iter(sorted_neighbors(neighbor)))
                         )
-                    elif neighbor not in stack:
-                        visit(neighbor)
+                        descended = True
+                        break
 
-                stack.pop()
-                on_stack.remove(node)
+                    if neighbor in on_stack:
+                        low[node] = min(low[node], index[neighbor])
 
-            visit(start)
+                if descended:
+                    continue
+
+                work.pop()
+
+                if work:
+                    parent = work[-1][0]
+                    low[parent] = min(low[parent], low[node])
+
+                if low[node] != index[node]:
+                    continue
+
+                members: list[File] = []
+
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    members.append(member)
+
+                    if member == node:
+                        break
+
+                if len(members) > 1 or node in self._forward.get(
+                    node, ()
+                ):
+                    components.append(
+                        tuple(sorted(members, key=self._file_sort_key))
+                    )
 
         return sorted(
-            found,
-            key=lambda cycle: tuple(
-                file.relative_path.lower()
-                for file in cycle
+            components,
+            key=lambda component: tuple(
+                self._file_sort_key(file) for file in component
             ),
         )
+
+    def has_cycle(self) -> bool:
+        """Return whether the graph contains at least one cycle."""
+
+        return bool(self.strongly_connected_components())
+
+    def cycles(self) -> list[tuple[File, ...]]:
+        """
+        Return one representative cycle for each group of files that
+        depend on each other.
+
+        This is not every possible loop: a group of N mutually
+        dependent files has a huge number of simple cycles, and listing
+        them all can take forever. The shortest loop through the first
+        file (by path) of each group is enough to show a developer
+        where to look. Each cycle starts at its lowest path.
+        """
+
+        return [
+            self._shortest_cycle(component)
+            for component in self.strongly_connected_components()
+        ]
+
+    def _shortest_cycle(
+        self,
+        component: tuple[File, ...],
+    ) -> tuple[File, ...]:
+        """Return the shortest loop through a component's first file."""
+
+        start = component[0]
+
+        if start in self._forward.get(start, ()):
+            return (start,)
+
+        members = set(component)
+        previous: dict[File, File | None] = {start: None}
+        queue = deque([start])
+
+        while queue:
+            node = queue.popleft()
+
+            for neighbor in sorted(
+                self._forward.get(node, ()),
+                key=self._file_sort_key,
+            ):
+                if neighbor not in members:
+                    continue
+
+                if neighbor == start:
+                    path: list[File] = []
+                    current: File | None = node
+
+                    while current is not None:
+                        path.append(current)
+                        current = previous[current]
+
+                    path.reverse()
+
+                    return self._canonicalize_cycle(path)
+
+                if neighbor not in previous:
+                    previous[neighbor] = node
+                    queue.append(neighbor)
+
+        return component
 
     def _reconstruct_path(
         self,
