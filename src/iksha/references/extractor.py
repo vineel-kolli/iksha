@@ -544,3 +544,4 @@ def _source_path_text(raw: str) -> str:
     value = value.split("#", 1)[0].split("?", 1)[0]
 
     return unquote(value)
+

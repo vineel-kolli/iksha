@@ -445,3 +445,115 @@ def test_all_edges_returns_deterministic_order(
     assert len(edges) == 2
     assert edges[0].target is footer
     assert edges[1].target is header
+
+
+def node(name: str) -> File:
+    return File(
+        path=Path(name),
+        relative_path=name,
+        file_type="php",
+    )
+
+
+def link(graph: DependencyGraph, source: File, target: File) -> None:
+    graph.add(
+        source=source,
+        target=target,
+        observation=make_observation(source, target.relative_path),
+    )
+
+
+def test_acyclic_graph_has_no_cycles():
+    graph = DependencyGraph()
+    a, b, c = node("a.php"), node("b.php"), node("c.php")
+
+    link(graph, a, b)
+    link(graph, b, c)
+    link(graph, a, c)
+
+    assert graph.has_cycle() is False
+    assert graph.cycles() == []
+    assert graph.strongly_connected_components() == []
+
+
+def test_two_file_cycle_is_found_and_starts_at_lowest_path():
+    graph = DependencyGraph()
+    a, b = node("a.php"), node("b.php")
+
+    link(graph, b, a)
+    link(graph, a, b)
+
+    assert graph.has_cycle() is True
+    assert graph.cycles() == [(a, b)]
+    assert graph.strongly_connected_components() == [(a, b)]
+
+
+def test_file_that_includes_itself_is_a_cycle():
+    graph = DependencyGraph()
+    a = node("a.php")
+
+    link(graph, a, a)
+
+    assert graph.cycles() == [(a,)]
+
+
+def test_separate_cycles_are_reported_separately():
+    graph = DependencyGraph()
+    a, b, c, d, e = (
+        node(name)
+        for name in ("a.php", "b.php", "c.php", "d.php", "e.php")
+    )
+
+    link(graph, a, b)
+    link(graph, b, a)
+    link(graph, c, d)
+    link(graph, d, c)
+    link(graph, b, c)  # one-way bridge: not part of any cycle
+    link(graph, d, e)
+
+    assert graph.strongly_connected_components() == [(a, b), (c, d)]
+    assert graph.cycles() == [(a, b), (c, d)]
+
+
+def test_cycles_returns_shortest_loop_through_first_file():
+    graph = DependencyGraph()
+    a, b, c, d = (
+        node(name) for name in ("a.php", "b.php", "c.php", "d.php")
+    )
+
+    link(graph, a, b)
+    link(graph, b, c)
+    link(graph, c, d)
+    link(graph, d, a)
+    link(graph, c, a)
+
+    assert graph.cycles() == [(a, b, c)]
+
+
+def test_very_long_include_chain_does_not_crash():
+    graph = DependencyGraph()
+    files = [node(f"f{index:05d}.php") for index in range(5000)]
+
+    for source, target in zip(files, files[1:]):
+        link(graph, source, target)
+
+    assert graph.has_cycle() is False
+
+    link(graph, files[-1], files[0])
+
+    assert graph.has_cycle() is True
+    assert len(graph.cycles()) == 1
+    assert len(graph.cycles()[0]) == 5000
+
+
+def test_files_that_all_include_each_other_do_not_blow_up():
+    graph = DependencyGraph()
+    files = [node(f"d{index:03d}.php") for index in range(60)]
+
+    for source in files:
+        for target in files:
+            if source is not target:
+                link(graph, source, target)
+
+    assert len(graph.strongly_connected_components()) == 1
+    assert len(graph.cycles()) == 1
