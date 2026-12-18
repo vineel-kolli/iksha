@@ -8,6 +8,7 @@ language-specific logic into the orchestration layer.
 
 from dataclasses import dataclass, field, replace
 
+from iksha.analysis.dead_code import DeadCodeResult, analyze_dead_code
 from iksha.analysis.dynamic_evidence import DynamicEvidence
 from iksha.analysis.entry_points import EntryPointResolver
 from iksha.analysis.reachability import ReachabilityAnalyzer
@@ -30,6 +31,8 @@ from iksha.domain.reference import (
     ReferenceKind,
 )
 from iksha.domain.resolution import ResolutionStatus
+from iksha.findings.engine import generate_findings
+from iksha.findings.model import Finding
 from iksha.graph.dependency import DependencyGraph
 from iksha.parsing.css import CssParser
 from iksha.parsing.html_document import HtmlDocument
@@ -88,6 +91,12 @@ class AnalysisResult:
         default_factory=dict
     )
     reachability: ReachabilityResult | None = None
+    dead_code: DeadCodeResult = field(
+        default_factory=DeadCodeResult
+    )
+    findings: list[Finding] = field(
+        default_factory=list
+    )
 
     config: Config | None = None
 
@@ -336,6 +345,19 @@ class AnalysisPipeline:
             entry_points_guessed=entry_points_guessed,
         )
 
+        result.dead_code = analyze_dead_code(
+            self.project.files.values(),
+            result.reachability,
+            result.selector_usage,
+            result.dynamic_evidence,
+            result.incomplete_files,
+        )
+
+        result.findings = generate_findings(
+            result.dead_code,
+            result.selector_usage,
+        )
+
         return result
     def _parse_inline_scripts(
         self,
@@ -469,14 +491,17 @@ class AnalysisPipeline:
                 continue
 
             result[file] = tuple(
-                analyze_selector_usage(
-                    selector.value,
-                    usage_observations,
-                    html_documents=html_documents,
-                    incomplete_files=incomplete_files,
-                    dynamic_evidence=dynamic_evidence,
-                    string_tokens=string_tokens,
-                    html_index=html_index,
+                replace(
+                    analyze_selector_usage(
+                        selector.value,
+                        usage_observations,
+                        html_documents=html_documents,
+                        incomplete_files=incomplete_files,
+                        dynamic_evidence=dynamic_evidence,
+                        string_tokens=string_tokens,
+                        html_index=html_index,
+                    ),
+                    location=selector.location,
                 )
                 for selector in selectors
             )

@@ -30,6 +30,7 @@ from iksha.analysis.selectors import (
 from iksha.analysis.usage_index import HtmlIndex
 from iksha.domain.file import File
 from iksha.domain.reference import ReferenceKind
+from iksha.domain.source_location import SourceLocation
 from iksha.domain.states import Confidence, UsageState
 from iksha.parsing.html_document import HtmlDocument
 from iksha.parsing.result import Observation
@@ -46,6 +47,7 @@ class SelectorUsage:
     semantic_matches: tuple[SelectorMatchEvidence, ...] = ()
     matched_files: tuple[File, ...] = ()
     dynamic_evidence: tuple[Observation, ...] = ()
+    location: SourceLocation | None = None
 
 
 def analyze_selector_usage(
