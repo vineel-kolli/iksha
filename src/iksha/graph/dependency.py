@@ -4,13 +4,13 @@ Dependency graph for IKSHA.
 Stores resolved relationships between authoritative project files
 while preserving the source evidence that produced each relationship.
 """
-
+from collections import deque
 from dataclasses import dataclass
 
 from iksha.domain.file import File
 from iksha.parsing.result import Observation
 
-from collections import deque
+
 
 @dataclass(frozen=True)
 class DependencyEdge:
