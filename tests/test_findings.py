@@ -212,3 +212,72 @@ def test_findings_are_ordered_by_severity_then_path(
         (Severity.MEDIUM, "small.css"),
         (Severity.LOW, "live.css"),
     ]
+
+
+def test_selector_confidence_is_lower_when_entry_points_are_guessed(
+    tmp_path: Path,
+) -> None:
+    result = run(
+        tmp_path,
+        {
+            "index.php": "<p>home</p>",
+            "about.php": (
+                '<link rel="stylesheet" href="site.css">'
+                '<p class="used">x</p>'
+            ),
+            "site.css": ".used { color: red; }\n.never { color: blue; }",
+        },
+    )
+
+    selector = [
+        finding
+        for finding in result.findings
+        if finding.type is FindingType.UNUSED_SELECTOR
+    ]
+
+    assert len(selector) == 1
+    assert selector[0].confidence.percent == 45.0
+    assert selector[0].confidence.band is Confidence.LOW
+    assert "How sure: LOW (45%)" in selector[0].explanation
+
+
+def test_selector_text_admits_dynamic_code_when_it_exists(
+    tmp_path: Path,
+) -> None:
+    result = run(
+        tmp_path,
+        {
+            "index.php": (
+                '<link rel="stylesheet" href="site.css">'
+                '<p class="<?= $cls ?>">x</p>'
+            ),
+            "site.css": ".never { color: blue; }",
+        },
+        entry_points=["index.php"],
+    )
+
+    explanations = " ".join(
+        finding.explanation
+        for finding in result.findings
+        if finding.type is FindingType.UNUSED_SELECTOR
+    )
+
+    assert "no dynamic code could produce it" not in explanations
+
+
+def test_possibly_dead_text_does_not_claim_nothing_loads_the_file(
+    tmp_path: Path,
+) -> None:
+    result = run(
+        tmp_path,
+        {
+            "index.php": '<p class="<?= $cls ?>">x</p>',
+            "old.css": ".card { color: red; }",
+        },
+        entry_points=["index.php"],
+    )
+
+    finding = result.findings[0]
+
+    assert "nothing in the project appears" not in finding.explanation
+    assert "no entry point reaches it" in finding.explanation
