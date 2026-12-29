@@ -111,7 +111,7 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
 
     if finding_type is None:
         return None
-    
+
     if (
         item.state is DeadCodeState.POSSIBLY_DEAD
         and not _has_death_evidence(item)
