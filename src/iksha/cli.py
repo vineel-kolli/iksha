@@ -66,6 +66,13 @@ def build_parser() -> argparse.ArgumentParser:
         "(overrides severityThresholdForExitCode)",
     )
     scan.add_argument(
+        "--all",
+        action="store_true",
+        dest="show_all",
+        help="in text output, list every unused selector "
+        "(default: the first few per file)",
+    )
+    scan.add_argument(
         "--explain",
         action="store_true",
         help="in text output, print the full explanation of each finding",
@@ -108,7 +115,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render_json(result, project))
     else:
         sys.stdout.write(
-            render_text(result, project, explain=args.explain)
+            render_text(
+                result,
+                project,
+                explain=args.explain,
+                show_all=args.show_all,
+            )
         )
 
     return _exit_code(

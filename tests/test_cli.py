@@ -187,3 +187,45 @@ def test_scan_never_writes_into_the_project(
     )
 
     assert before == after
+
+
+MANY_UNUSED = {
+    "index.php": (
+        '<link rel="stylesheet" href="site.css">'
+        '<p class="used">x</p>'
+    ),
+    "site.css": ".used { color: red; }\n"
+    + "\n".join(f".gone{index} {{ color: blue; }}" for index in range(8)),
+}
+
+
+def test_text_report_groups_unused_selectors_by_file_and_truncates(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    write(tmp_path, MANY_UNUSED)
+
+    main(["scan", str(tmp_path), "--entry-point", "index.php"])
+
+    out = capsys.readouterr().out
+
+    assert out.count("site.css") == 1
+    assert "8 unused selectors" in out
+    assert ".gone0" in out
+    assert ".gone4" in out
+    assert ".gone5" not in out
+    assert "... and 3 more (use --all to list them)" in out
+
+
+def test_all_flag_lists_every_selector(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    write(tmp_path, MANY_UNUSED)
+
+    main(["scan", str(tmp_path), "--entry-point", "index.php", "--all"])
+
+    out = capsys.readouterr().out
+
+    assert ".gone7" in out
+    assert "more (use --all" not in out

@@ -16,7 +16,12 @@ from iksha.analysis.selector_usage import SelectorUsage
 from iksha.analysis.selector_usage_result import SelectorUsageResult
 from iksha.domain.confidence import ConfidenceScore
 from iksha.domain.file import File
-from iksha.domain.states import DeadCodeState, Severity, UsageState
+from iksha.domain.states import (
+    DeadCodeState,
+    ReachabilityState,
+    Severity,
+    UsageState,
+)
 from iksha.findings.ids import DEAD_CSS_CATEGORY, finding_id
 from iksha.findings.model import Finding, FindingType
 
@@ -27,6 +32,11 @@ DEFINITELY_DEAD_PERCENT = 90.0
 PROBABLY_DEAD_PERCENT = 65.0
 POSSIBLY_DEAD_PERCENT = 35.0
 UNUSED_SELECTOR_PERCENT = 75.0
+
+# Used instead when the stylesheet is not proven to be loaded, or the
+# project has dynamic code that could add the class: the selector claim
+# is then only as strong as that uncertainty.
+UNPROVEN_SELECTOR_PERCENT = 45.0
 
 LARGE_FILE_SELECTORS = 20
 
@@ -73,7 +83,13 @@ def generate_findings(
         if file in dead_files:
             continue
 
-        findings.extend(_unused_selector_findings(file, usages))
+        findings.extend(
+            _unused_selector_findings(
+                file,
+                usages,
+                dead_code.for_file(file),
+            )
+        )
 
     return sorted(findings, key=_sort_key)
 
@@ -96,6 +112,11 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
     if finding_type is None:
         return None
 
+    if (
+        item.state is DeadCodeState.POSSIBLY_DEAD
+        and not _has_death_evidence(item)
+    ):
+        return None
     percent, severity = _dead_file_rating(item)
     path = item.file.relative_path
 
@@ -110,8 +131,9 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
 
     explanation = "\n".join(
         (
-            f"What: {path} {wording}: nothing in the project appears "
-            "to load it or use its selectors.",
+            f"What: {path} {wording}: "
+            f"{_load_phrase(item.reachability)}, and {unused} of its "
+            f"{item.selector_total} selectors are unused.",
             f"Where: {path}",
             "Why: "
             + "; ".join(item.reasons)
@@ -144,6 +166,24 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
     )
 
 
+def _has_death_evidence(item: CssFileDeadCode) -> bool:
+    """
+    Return whether a "possibly dead" file has any evidence of being dead.
+
+    The state rule reports POSSIBLY_DEAD for any file that dynamic code
+    might touch, even when its selectors are in use. That is not worth
+    reporting. A hint needs either no entry point reaching the file, or
+    most of its selectors being statically unused.
+    """
+
+    if item.reachability is ReachabilityState.UNREACHABLE:
+        return True
+
+    unused = item.count(UsageState.STATICALLY_UNUSED)
+
+    return unused * 2 > item.selector_total
+
+
 def _dead_file_rating(item: CssFileDeadCode) -> tuple[float, Severity]:
     large = item.selector_total >= LARGE_FILE_SELECTORS
 
@@ -158,6 +198,22 @@ def _dead_file_rating(item: CssFileDeadCode) -> tuple[float, Severity]:
         )
 
     return POSSIBLY_DEAD_PERCENT, Severity.LOW
+
+
+def _load_phrase(reachability: ReachabilityState) -> str:
+    if reachability is ReachabilityState.REACHABLE:
+        return "a page IKSHA can reach loads it"
+
+    if reachability is ReachabilityState.POTENTIALLY_REACHABLE:
+        return (
+            "IKSHA found no page that definitely loads it, only code "
+            "that might"
+        )
+
+    if reachability is ReachabilityState.UNREACHABLE:
+        return "no entry point reaches it"
+
+    return "IKSHA could not tell whether any entry point reaches it"
 
 
 def _dead_file_caveat(finding_type: FindingType) -> str:
@@ -184,10 +240,20 @@ def _dead_file_caveat(finding_type: FindingType) -> str:
 def _unused_selector_findings(
     file: File,
     usages: Iterable[SelectorUsage],
+    context: CssFileDeadCode | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     path = file.relative_path
-    confidence = ConfidenceScore.from_percent(UNUSED_SELECTOR_PERCENT)
+    proven = (
+        context is not None
+        and context.reachability is ReachabilityState.REACHABLE
+        and not context.dynamic_evidence_present
+    )
+    percent = (
+        UNUSED_SELECTOR_PERCENT if proven else UNPROVEN_SELECTOR_PERCENT
+    )
+    confidence = ConfidenceScore.from_percent(percent)
+    why = _selector_why(context)
 
     for usage in usages:
         if usage.state is not UsageState.STATICALLY_UNUSED:
@@ -205,10 +271,9 @@ def _unused_selector_findings(
                 f"What: the selector `{usage.selector}` is not used "
                 "by any HTML, PHP or JavaScript IKSHA can see.",
                 f"Where: {where}",
-                "Why: no element, class, ID or script in the project "
-                "matches it, and no dynamic code could produce it.",
+                f"Why: {why}",
                 f"How sure: {confidence.band.value.upper()} "
-                f"({UNUSED_SELECTOR_PERCENT:.0f}%). Classes added by "
+                f"({percent:.0f}%). Classes added by "
                 "third-party scripts or by code outside the project "
                 "cannot be seen.",
             )
@@ -236,3 +301,27 @@ def _unused_selector_findings(
         )
 
     return findings
+
+
+def _selector_why(context: CssFileDeadCode | None) -> str:
+    text = "no element, class, ID or script in the project matches it"
+
+    caveats: list[str] = []
+
+    if (
+        context is None
+        or context.reachability is not ReachabilityState.REACHABLE
+    ):
+        caveats.append(
+            "IKSHA could not confirm that this stylesheet is loaded"
+        )
+
+    if context is not None and context.dynamic_evidence_present:
+        caveats.append(
+            "the project has dynamic code that may still produce it"
+        )
+
+    if not caveats:
+        return text + ", and no dynamic code could produce it."
+
+    return text + ", but " + " and ".join(caveats) + "."
