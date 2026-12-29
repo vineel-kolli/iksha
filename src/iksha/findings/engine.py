@@ -111,7 +111,12 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
 
     if finding_type is None:
         return None
-
+    
+    if (
+        item.state is DeadCodeState.POSSIBLY_DEAD
+        and not _has_death_evidence(item)
+    ):
+        return None
     percent, severity = _dead_file_rating(item)
     path = item.file.relative_path
 
@@ -159,6 +164,24 @@ def _dead_file_finding(item: CssFileDeadCode) -> Finding | None:
         evidence=item.reasons,
         related_entities=(path,),
     )
+
+
+def _has_death_evidence(item: CssFileDeadCode) -> bool:
+    """
+    Return whether a "possibly dead" file has any evidence of being dead.
+
+    The state rule reports POSSIBLY_DEAD for any file that dynamic code
+    might touch, even when its selectors are in use. That is not worth
+    reporting. A hint needs either no entry point reaching the file, or
+    most of its selectors being statically unused.
+    """
+
+    if item.reachability is ReachabilityState.UNREACHABLE:
+        return True
+
+    unused = item.count(UsageState.STATICALLY_UNUSED)
+
+    return unused * 2 > item.selector_total
 
 
 def _dead_file_rating(item: CssFileDeadCode) -> tuple[float, Severity]:

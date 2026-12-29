@@ -1,9 +1,18 @@
 import re
+from dataclasses import replace
 from pathlib import Path
 
+from iksha.analysis.dead_code import DeadCodeResult
 from iksha.analysis.factory import create_analysis_pipeline
 from iksha.config.loader import load_config
-from iksha.domain.states import Confidence, Severity
+from iksha.domain.states import (
+    Confidence,
+    DeadCodeState,
+    ReachabilityState,
+    Severity,
+    UsageState,
+)
+from iksha.findings.engine import generate_findings
 from iksha.findings.model import FindingType
 from iksha.inventory.project_inventory import ProjectInventory
 
@@ -281,3 +290,42 @@ def test_possibly_dead_text_does_not_claim_nothing_loads_the_file(
 
     assert "nothing in the project appears" not in finding.explanation
     assert "no entry point reaches it" in finding.explanation
+
+
+def test_possibly_dead_file_without_evidence_is_not_reported(
+    tmp_path: Path,
+) -> None:
+    result = run(
+        tmp_path,
+        {
+            "index.php": "<p>x</p>",
+            "old.css": ".a{} .b{} .c{}",
+        },
+        entry_points=["index.php"],
+    )
+
+    item = result.dead_code.files[0]
+
+    weak = replace(
+        item,
+        state=DeadCodeState.POSSIBLY_DEAD,
+        reachability=ReachabilityState.UNKNOWN,
+        selector_total=3,
+        selector_counts=((UsageState.POSSIBLY_USED, 3),),
+    )
+    strong = replace(
+        weak,
+        selector_counts=((UsageState.STATICALLY_UNUSED, 3),),
+    )
+
+    def kinds(candidate):
+        return [
+            finding.type
+            for finding in generate_findings(
+                DeadCodeResult(files=[candidate]),
+                result.selector_usage,
+            )
+        ]
+
+    assert FindingType.POSSIBLY_DEAD_FILE not in kinds(weak)
+    assert FindingType.POSSIBLY_DEAD_FILE in kinds(strong)
